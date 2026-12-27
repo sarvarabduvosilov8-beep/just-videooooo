@@ -1,4 +1,4 @@
-import {del} from '@vercel/blob';
+import {del, get} from '@vercel/blob';
 import {handleUpload, type HandleUploadBody} from '@vercel/blob/client';
 import express from 'express';
 import multer from 'multer';
@@ -17,6 +17,7 @@ import {
   issueAdminToken,
   loadStore,
   pushEvent,
+  resolveBlobAccess,
   saveStore,
   verifyAdminToken,
   verifyPasswordScrypt,
@@ -87,7 +88,7 @@ function isAllowedTempBlobUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
-    if (!parsed.hostname.endsWith('.public.blob.vercel-storage.com')) return false;
+    if (!parsed.hostname.endsWith('.blob.vercel-storage.com')) return false;
     if (!parsed.pathname.includes('/kodlyric-tmp/')) return false;
     return true;
   } catch {
@@ -98,6 +99,21 @@ function isAllowedTempBlobUrl(rawUrl: string): boolean {
 async function fetchTempBlobBuffer(blobUrl: string, maxBytes: number): Promise<Buffer> {
   if (!isAllowedTempBlobUrl(blobUrl)) {
     throw new Error("Noto'g'ri yoki ruxsat etilmagan fayl havolasi.");
+  }
+  if (blobUrl.includes('.private.blob.vercel-storage.com')) {
+    // Private Blob store: URL is not publicly readable, use the SDK with server credentials
+    const result = await get(blobUrl, {access: 'private', useCache: false});
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      throw new Error("Yuklangan faylni o'qib bo'lmadi.");
+    }
+    if (result.blob.size > maxBytes) {
+      throw new Error(`Fayl hajmi ruxsat etilgan limitdan (${Math.round(maxBytes / (1024 * 1024))} MB) oshdi.`);
+    }
+    const ab = await new Response(result.stream).arrayBuffer();
+    if (ab.byteLength > maxBytes) {
+      throw new Error(`Fayl hajmi ruxsat etilgan limitdan (${Math.round(maxBytes / (1024 * 1024))} MB) oshdi.`);
+    }
+    return Buffer.from(ab);
   }
   const resp = await fetch(blobUrl, {cache: 'no-store'});
   if (!resp.ok) {
@@ -242,6 +258,7 @@ export function attachApiRoutes(app: express.Express): void {
       groqConfigured: Boolean((process.env.GROQ_API_KEY || '').trim()),
       telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
       blobConfigured: getStorageBackend() === 'vercel-blob',
+      blobAccess: getStorageBackend() === 'vercel-blob' ? await resolveBlobAccess() : null,
       storageBackend: getStorageBackend(),
       dailyLimit: store.settings.dailyLimit,
       adminConfigured: hasEnvAdmin || Boolean(store.adminCredential),

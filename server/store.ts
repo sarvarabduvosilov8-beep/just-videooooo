@@ -1,4 +1,4 @@
-import {list, put} from '@vercel/blob';
+import {get, list, put} from '@vercel/blob';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -119,6 +119,69 @@ export function isBlobEnabled(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN && process.env.BLOB_READ_WRITE_TOKEN.trim().length > 0);
 }
 
+export type BlobAccess = 'public' | 'private';
+
+let blobAccessCache: BlobAccess | null = null;
+
+export function getBlobAccessFromUrl(url: string): BlobAccess | null {
+  try {
+    const host = new URL(url).hostname;
+    if (host.endsWith('.public.blob.vercel-storage.com')) return 'public';
+    if (host.endsWith('.private.blob.vercel-storage.com')) return 'private';
+  } catch {
+    // ignore invalid urls
+  }
+  return null;
+}
+
+/**
+ * Detects whether the connected Blob store is public or private.
+ * Vercel Blob rejects uploads whose access does not match the store configuration.
+ */
+export async function resolveBlobAccess(): Promise<BlobAccess> {
+  if (blobAccessCache) return blobAccessCache;
+  if (!isBlobEnabled()) return 'private';
+  try {
+    const {blobs} = await list({limit: 1});
+    const inferred = blobs[0]?.url ? getBlobAccessFromUrl(blobs[0].url) : null;
+    if (inferred) {
+      blobAccessCache = inferred;
+      return inferred;
+    }
+    // Store is empty: probe with a tiny write to see which access mode it accepts
+    for (const access of ['private', 'public'] as BlobAccess[]) {
+      try {
+        await put('kodlyric-state/access-probe.txt', `access=${access}\n`, {
+          access,
+          addRandomSuffix: false,
+          allowOverwrite: true,
+        });
+        blobAccessCache = access;
+        return access;
+      } catch {
+        // try the other access mode
+      }
+    }
+  } catch {
+    // ignore detection errors and fall back to the modern default
+  }
+  return 'private';
+}
+
+async function readBlobText(url: string): Promise<string> {
+  const access = getBlobAccessFromUrl(url);
+  if (access === 'private') {
+    const result = await get(url, {access: 'private', useCache: false});
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      throw new Error('Blob topilmadi.');
+    }
+    return await new Response(result.stream).text();
+  }
+  const res = await fetch(`${url}?t=${Date.now()}`, {cache: 'no-store'});
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.text();
+}
+
 export function getStorageBackend(): 'vercel-blob' | 'local-file' {
   return isBlobEnabled() ? 'vercel-blob' : 'local-file';
 }
@@ -171,11 +234,10 @@ export async function loadStore(forceRefresh = false): Promise<AppStore> {
       const {blobs} = await list({prefix: BLOB_STATE_PATH, limit: 5});
       const match = blobs.find((b) => b.pathname === BLOB_STATE_PATH) || blobs[0];
       if (match?.url) {
-        const res = await fetch(`${match.url}?t=${Date.now()}`, {cache: 'no-store'});
-        if (res.ok) {
-          const parsed = (await res.json()) as Partial<AppStore>;
-          loaded = {...createDefaultStore(), ...parsed};
-        }
+        const access = getBlobAccessFromUrl(match.url);
+        if (access) blobAccessCache = access;
+        const parsed = JSON.parse(await readBlobText(match.url)) as Partial<AppStore>;
+        loaded = {...createDefaultStore(), ...parsed};
       }
     } catch (err) {
       console.warn('Vercel Blob read warning:', err instanceof Error ? err.message : err);
@@ -227,8 +289,9 @@ export async function saveStore(store: AppStore): Promise<void> {
 
   if (isBlobEnabled()) {
     try {
+      const access = await resolveBlobAccess();
       await put(BLOB_STATE_PATH, JSON.stringify(store), {
-        access: 'public',
+        access,
         contentType: 'application/json',
         addRandomSuffix: false,
         allowOverwrite: true,

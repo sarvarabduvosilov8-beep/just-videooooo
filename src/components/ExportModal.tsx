@@ -683,7 +683,8 @@ export function ExportModal({
           (pct) => {
             setProgress(pct);
             setStatusMsg(`Video yuklanmoqda... ${pct}%`);
-          }
+          },
+          serverStatus?.blobAccess === 'public' ? 'public' : 'private'
         );
         setStatusMsg('Telegram botga yuborilmoqda...');
         res = await fetch('/api/telegram/send-video', {

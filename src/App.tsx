@@ -497,7 +497,8 @@ export default function App() {
           new Blob([rawBytes], {type: mimeType || 'audio/mpeg'}),
           safeAsciiName,
           mimeType || 'audio/mpeg',
-          (pct) => setTranscribeStage(`Fayl yuklanmoqda... ${pct}%`)
+          (pct) => setTranscribeStage(`Fayl yuklanmoqda... ${pct}%`),
+          serverStatus?.blobAccess === 'public' ? 'public' : 'private'
         );
         setTranscribeStage('Groq Whisper tahlil qilmoqda...');
         response = await fetch('/api/transcribe', {

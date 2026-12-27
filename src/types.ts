@@ -104,6 +104,7 @@ export interface ServerStatus {
   groqConfigured: boolean;
   telegramConfigured: boolean;
   blobConfigured?: boolean;
+  blobAccess?: 'public' | 'private' | null;
   storageBackend?: 'vercel-blob' | 'local-file';
   dailyLimit?: number;
   adminConfigured?: boolean;
