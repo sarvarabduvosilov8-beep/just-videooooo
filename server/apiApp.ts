@@ -326,9 +326,12 @@ export function attachApiRoutes(app: express.Express): void {
       const target = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&seed=${seed}&nologo=true&enhance=false&model=flux`;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 55000);
+      const apiKey = (process.env.POLLINATIONS_API_KEY || process.env.POLLINATIONS_TOKEN || '').trim();
+      const headers: Record<string, string> = {Accept: 'image/*'};
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
       let upstream: Response;
       try {
-        upstream = await fetch(target, {signal: controller.signal, headers: {Accept: 'image/*'}});
+        upstream = await fetch(target, {signal: controller.signal, headers});
       } finally {
         clearTimeout(timer);
       }
