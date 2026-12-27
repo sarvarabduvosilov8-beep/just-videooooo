@@ -42,6 +42,7 @@ export const DEFAULT_SETTINGS: VisualSettings = {
   bgDarkness: 0.6,
   useAiImages: true,
   codeLang: 'js',
+  exportQuality: '1080p',
 };
 
 const ACCENT_WORDS = new Set([
@@ -240,6 +241,67 @@ export function buildLinesFromPlainText(text: string, totalDuration: number): Ly
       rawText: cleanLine,
     };
   });
+}
+
+function parseSrtTimestamp(raw: string): number {
+  const m = raw.trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+  if (!m) return 0;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  const s = Number(m[3]);
+  const ms = Number(m[4].padEnd(3, '0').slice(0, 3));
+  return h * 3600 + min * 60 + s + ms / 1000;
+}
+
+/** Parses .srt subtitle cues into timed lyric lines with word timings. */
+export function buildLinesFromSrt(srtText: string): LyricLine[] {
+  const blocks = srtText.replace(/\r/g, '').split(/\n\s*\n/);
+  const lines: LyricLine[] = [];
+  for (const block of blocks) {
+    const rows = block
+      .split('\n')
+      .map((r) => r.trim())
+      .filter(Boolean);
+    if (rows.length === 0) continue;
+    const timeRowIdx = rows.findIndex((r) => r.includes('-->'));
+    if (timeRowIdx < 0) continue;
+    const [startRaw, endRaw] = rows[timeRowIdx].split('-->');
+    const start = parseSrtTimestamp(startRaw || '');
+    const end = Math.max(start + 0.3, parseSrtTimestamp(endRaw || ''));
+    const textRows = rows.slice(timeRowIdx + 1).filter((r) => !/^\d+$/.test(r));
+    if (textRows.length === 0) continue;
+    const lineText = textRows.join(' ').trim();
+    const isComment = lineText.startsWith('//') || lineText.startsWith('#');
+    const cleanLine = isComment ? lineText.replace(/^(\/\/|#)\s*/, '') : lineText;
+    const words = cleanLine.split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    const kind: LineKind = isComment ? 'comment' : 'code';
+    const dur = Math.max(0.3, end - start);
+    const totalChars = words.reduce((acc, w) => acc + Math.max(1, w.length), 0);
+    let cursor = start;
+    const tokens: WordToken[] = words.map((w, idx) => {
+      const weight = Math.max(1, w.length) / totalChars;
+      const wDur = dur * weight;
+      const token: WordToken = {
+        id: makeId('tok'),
+        text: cleanWord(w) || w,
+        start: Number(cursor.toFixed(3)),
+        end: Number((cursor + wDur).toFixed(3)),
+        role: pickTokenRole(w, idx, words.length, kind),
+      };
+      cursor += wDur;
+      return token;
+    });
+    lines.push({
+      id: makeId('ln'),
+      kind,
+      start: Number(start.toFixed(2)),
+      end: Number(end.toFixed(2)),
+      tokens,
+      rawText: cleanLine,
+    });
+  }
+  return lines.sort((a, b) => a.start - b.start);
 }
 
 export function applySmartPattern(

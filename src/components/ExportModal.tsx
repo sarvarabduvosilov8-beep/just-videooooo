@@ -22,6 +22,7 @@ import {uploadTempBlobToVercel} from '../utils/blobUpload';
 import {GlassButton} from '@/components/liquid-glass/glass-button';
 import {masterAudioBuffer} from '../utils/audioMaster';
 import {getKodSherGallery} from '../utils/aiImages';
+import {saveVideoToLibrary} from '../utils/videoLibrary';
 import {createCameraState, getCanvasDimensions, renderKineticFrame} from '../utils/canvasRenderer';
 import {getOrCreateClientId} from '../utils/clientId';
 import {exportVideoWithWebCodecs, getCappedBitrate} from '../utils/fastVideoExporter';
@@ -141,7 +142,9 @@ export function ExportModal({
   onQuotaUpdated,
   onClose,
 }: ExportModalProps) {
-  const [resolution, setResolution] = useState<ExportResolution>('1080p');
+  const [resolution, setResolution] = useState<ExportResolution>(
+    project.settings.exportQuality === '720p' ? '720p' : '1080p'
+  );
   const [fps, setFps] = useState<ExportFps>(30);
   const [isExporting, setIsExporting] = useState(false);
   const [isSendingTg, setIsSendingTg] = useState(false);
@@ -165,6 +168,14 @@ export function ExportModal({
   useEffect(() => {
     completedUrlRef.current = completedUrl;
   }, [completedUrl]);
+
+  // Studio "Format" quality choice applies to the export dialog every time it opens
+  useEffect(() => {
+    if (open) {
+      setResolution(project.settings.exportQuality === '720p' ? '720p' : '1080p');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, project.settings.exportQuality]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -352,6 +363,12 @@ export function ExportModal({
         setEngineMeta(
           `${fastResult.renderSeconds} s · ${fastResult.totalFrames} kadr · ${fastResult.effectiveFps} kadr/s (WebCodecs MP4)`
         );
+        void saveVideoToLibrary({
+          blob: fastResult.blob,
+          fileName: fastResult.fileName,
+          template: project.settings.theme,
+          duration: computedDuration,
+        });
         return {blob: fastResult.blob, fileName: fastResult.fileName};
       }
 
@@ -608,6 +625,12 @@ export function ExportModal({
       replaceCompletedUrl(finalBlob, outName);
       setProgress(100);
       setEngineMeta(`${renderSeconds} s · MediaRecorder ${ext.toUpperCase()}`);
+      void saveVideoToLibrary({
+        blob: finalBlob,
+        fileName: outName,
+        template: project.settings.theme,
+        duration: computedDuration,
+      });
       return {blob: finalBlob, fileName: outName};
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Eksport jarayonida xatolik yuz berdi.';

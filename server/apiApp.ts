@@ -673,23 +673,7 @@ export function attachApiRoutes(app: express.Express): void {
       const bucket = ensureDailyBucket(store, today);
       if (!bucket.activeUsers.includes(user.id)) bucket.activeUsers.push(user.id);
 
-      if (!quota.unlimited && quota.used >= quota.limit) {
-        store.totals.limitHits += 1;
-        bucket.limitHits += 1;
-        pushEvent(store, {
-          type: 'limit_hit',
-          userId: user.id,
-          userName: user.name,
-          detail: `Whisper limiti (${quota.limit}/kun)`,
-        });
-        await saveStore(store);
-        res.status(429).json({
-          code: 'DAILY_LIMIT_REACHED',
-          error: `Bugungi limitingiz tugadi (${quota.limit}/${quota.limit}). Admin uchun cheklov yo'q.`,
-          quota,
-        });
-        return;
-      }
+      // Transkripsiya kunlik video eksport limitidan mustaqil — 429 bermaymiz.
 
       try {
         const formData = new FormData();

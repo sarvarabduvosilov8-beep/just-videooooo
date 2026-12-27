@@ -74,6 +74,8 @@ export interface VisualSettings {
   useAiImages: boolean;
   /** Language for the Real Code template */
   codeLang: 'js' | 'py';
+  /** Export quality chosen in the studio (720p or 1080p) */
+  exportQuality: '720p' | '1080p';
 }
 
 export interface ProjectData {

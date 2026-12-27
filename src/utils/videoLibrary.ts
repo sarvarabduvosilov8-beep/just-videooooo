@@ -1,0 +1,197 @@
+import {deleteAudioBlob, loadAudioBlob, saveAudioBlob} from './storage';
+
+export interface LibraryVideoMeta {
+  id: string;
+  fileName: string;
+  template: string;
+  templateLabel: string;
+  duration: number;
+  size: number;
+  createdAt: number;
+  thumbnail?: string;
+}
+
+const META_KEY = 'kodlyric_video_library_v1';
+const KEEP_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_FREE_VIDEOS = 20;
+
+const TEMPLATE_LABELS: Record<string, string> = {
+  'kod-sher': "Kod-She'r",
+  'real-code': 'Real Code',
+  editor: 'Editor',
+  'neon-terminal': 'Neon Terminal',
+  'js-code': 'JS kod',
+  'visual-code': 'Visual Code',
+  terminal: 'Terminal',
+};
+
+export function templateLabel(theme: string): string {
+  return TEMPLATE_LABELS[theme] || theme;
+}
+
+function readMeta(): LibraryVideoMeta[] {
+  try {
+    const raw = localStorage.getItem(META_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as LibraryVideoMeta[]).filter((v) => v && typeof v.id === 'string');
+  } catch {
+    return [];
+  }
+}
+
+function writeMeta(list: LibraryVideoMeta[]): void {
+  try {
+    localStorage.setItem(META_KEY, JSON.stringify(list.slice(0, 60)));
+  } catch {
+    // localStorage full — try without thumbnails
+    try {
+      localStorage.setItem(
+        META_KEY,
+        JSON.stringify(list.map((v) => ({...v, thumbnail: undefined})).slice(0, 60))
+      );
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function listLibraryVideos(): LibraryVideoMeta[] {
+  return readMeta().sort((a, b) => b.createdAt - a.createdAt);
+}
+
+async function makeThumbnail(blob: Blob, duration: number): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (val?: string) => {
+      if (done) return;
+      done = true;
+      resolve(val);
+    };
+    try {
+      const url = URL.createObjectURL(blob);
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'auto';
+      const timer = setTimeout(() => {
+        URL.revokeObjectURL(url);
+        finish(undefined);
+      }, 4000);
+      video.onloadeddata = () => {
+        try {
+          video.currentTime = Math.min(Math.max(0.1, duration * 0.2), 0.8);
+        } catch {
+          // ignore
+        }
+      };
+      video.onseeked = () => {
+        try {
+          const w = 180;
+          const h = 320;
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            const vw = video.videoWidth || w;
+            const vh = video.videoHeight || h;
+            const scale = Math.max(w / vw, h / vh);
+            const dw = vw * scale;
+            const dh = vh * scale;
+            ctx.drawImage(video, (w - dw) / 2, (h - dh) / 2, dw, dh);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+            clearTimeout(timer);
+            URL.revokeObjectURL(url);
+            finish(dataUrl);
+            return;
+          }
+        } catch {
+          // fall through
+        }
+        clearTimeout(timer);
+        URL.revokeObjectURL(url);
+        finish(undefined);
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        URL.revokeObjectURL(url);
+        finish(undefined);
+      };
+      video.src = url;
+    } catch {
+      finish(undefined);
+    }
+  });
+}
+
+export async function saveVideoToLibrary(info: {
+  blob: Blob;
+  fileName: string;
+  template: string;
+  duration: number;
+}): Promise<LibraryVideoMeta | null> {
+  try {
+    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    await saveAudioBlob(`vid_${id}`, info.blob);
+    const thumbnail = await makeThumbnail(info.blob, info.duration);
+    const meta: LibraryVideoMeta = {
+      id,
+      fileName: info.fileName || 'video.mp4',
+      template: info.template,
+      templateLabel: templateLabel(info.template),
+      duration: Math.max(0, Number(info.duration.toFixed(1))),
+      size: info.blob.size,
+      createdAt: Date.now(),
+      thumbnail,
+    };
+    const list = readMeta();
+    list.unshift(meta);
+    // keep at most 60 in storage; retention prunes to 20 for free users
+    if (list.length > 60) {
+      const removed = list.slice(60);
+      writeMeta(list.slice(0, 60));
+      for (const v of removed) deleteAudioBlob(`vid_${v.id}`).catch(() => {});
+    } else {
+      writeMeta(list);
+    }
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadLibraryVideoBlob(id: string): Promise<Blob | null> {
+  return loadAudioBlob(`vid_${id}`);
+}
+
+export async function deleteLibraryVideo(id: string): Promise<void> {
+  const list = readMeta().filter((v) => v.id !== id);
+  writeMeta(list);
+  await deleteAudioBlob(`vid_${id}`);
+}
+
+/**
+ * Retention: normal users keep videos for 7 days (max 20); admin keeps them forever.
+ */
+export async function pruneLibrary(isAdmin: boolean): Promise<LibraryVideoMeta[]> {
+  let list = readMeta().sort((a, b) => b.createdAt - a.createdAt);
+  if (isAdmin) {
+    writeMeta(list);
+    return list;
+  }
+  const cutoff = Date.now() - KEEP_DAYS_MS;
+  const keep: LibraryVideoMeta[] = [];
+  const remove: LibraryVideoMeta[] = [];
+  for (const v of list) {
+    if (v.createdAt < cutoff || keep.length >= MAX_FREE_VIDEOS) remove.push(v);
+    else keep.push(v);
+  }
+  if (remove.length > 0) {
+    writeMeta(keep);
+    for (const v of remove) deleteAudioBlob(`vid_${v.id}`).catch(() => {});
+  }
+  list = keep;
+  return list;
+}

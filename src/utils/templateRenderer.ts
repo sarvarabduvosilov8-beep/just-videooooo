@@ -142,6 +142,21 @@ function getLineText(line: LyricLine): string {
   return base;
 }
 
+/** Before the first line's audio time, type its text as a teaser so the video never starts empty. */
+function isPreRoll(lines: LyricLine[], t: number): boolean {
+  return lines.length > 0 && t < lines[0].start - 0.12;
+}
+
+function applyPreRollTimings(cells: TimedCell[], t: number, lineStart: number): TimedCell[] {
+  const span = Math.max(0.2, Math.min(2.4, lineStart - 0.25));
+  const n = Math.max(1, cells.length);
+  for (let i = 0; i < cells.length; i += 1) {
+    cells[i].appearAt = 0.15 + (i / n) * span;
+    cells[i].tokenIndex = -1;
+  }
+  return cells;
+}
+
 function classifyWord(word: string): WordColor {
   const lower = word.toLowerCase().replace(/[^a-zа-яё0-9'`]/gi, '');
   if (!lower) return 'muted';
@@ -922,7 +937,8 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
   applyCamera(ctx, w, h, t, 1);
 
   const activeIdx = findActiveLine(lines, t);
-  const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
+  const preRoll = activeIdx < 0 && isPreRoll(lines, t);
+  const activeLine = activeIdx >= 0 ? lines[activeIdx] : preRoll ? lines[0] : null;
   const fontSize = Math.min(w * 0.084, minDim * 0.11) * fontScale;
   const maxWidth = w * 0.84;
 
@@ -956,8 +972,10 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
   // Active line
   if (activeLine) {
     const text = getLineText(activeLine);
-    const cells = applyTimings(buildCells(text), activeLine, text);
-    const activeToken = findActiveTokenIndex(activeLine, t);
+    const cells = preRoll
+      ? applyPreRollTimings(buildCells(text), t, activeLine.start)
+      : applyTimings(buildCells(text), activeLine, text);
+    const activeToken = preRoll ? -1 : findActiveTokenIndex(activeLine, t);
     const box = drawTimedBlock(ctx, {
       cells,
       time: t,
@@ -971,11 +989,11 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
       glow,
       showCursor: true,
       lineNumbers: settings.showLineNumbers
-        ? {value: activeIdx + 1, leftX: w * 0.075, color: '#8a8a96'}
+        ? {value: (activeIdx >= 0 ? activeIdx : 0) + 1, leftX: w * 0.075, color: '#8a8a96'}
         : undefined,
     });
 
-    const lineDone = cells.length > 0 && t > (cells[cells.length - 1].appearAt || 0) + 0.15;
+    const lineDone = !preRoll && cells.length > 0 && t > (cells[cells.length - 1].appearAt || 0) + 0.15;
     if (lineDone && box.totalRows > 0) {
       const boxes = getWordBoxes(box.rows, box.charW, box.leftX, box.topY, box.lineH);
       const seed = hashStr(text);
@@ -1514,7 +1532,9 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
   const contentX = -winW / 2 + gutterW + winW * 0.025;
   const fontSize = Math.min(winW * 0.045, winH * 0.09) * fontScale;
   const lineH = fontSize * 1.62;
-  const activeIdx = findActiveLine(lines, t);
+  const trueActiveIdx = findActiveLine(lines, t);
+  const preRoll = trueActiveIdx < 0 && isPreRoll(lines, t);
+  const activeIdx = trueActiveIdx >= 0 ? trueActiveIdx : preRoll ? 0 : -1;
   const visibleAbove = 3;
   const floorIdx = Math.max(0, activeIdx - visibleAbove);
 
@@ -1550,8 +1570,12 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
     const line = lines[i];
     const text = getLineText(line);
     const isActive = i === activeIdx;
-    const cells = applyTimings(buildCells(text), line, text);
-    const visible = cells.filter((c) => c.appearAt <= (isActive ? Math.max(t, line.start) : 999999));
+    const preRollLine = preRoll && i === 0;
+    const cells = preRollLine
+      ? applyPreRollTimings(buildCells(text), t, line.start)
+      : applyTimings(buildCells(text), line, text);
+    const lineClock = isActive ? (preRollLine ? t : Math.max(t, line.start)) : 999999;
+    const visible = cells.filter((c) => c.appearAt <= lineClock);
     const {rows, charW} = layoutCells(ctx, visible, fontSize, winW - gutterW - winW * 0.07);
     const rowAlpha = isActive ? 1 : clamp(0.45 - (activeIdx - i) * 0.1, 0.14, 0.48);
     ctx.font = `500 ${Math.round(fontSize * 0.72)}px ${MONO_FONT}`;
@@ -1559,7 +1583,7 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = isActive ? rgba(accent, 0.75) : 'rgba(255,255,255,0.22)';
     ctx.fillText(String(i + 1), -winW / 2 + gutterW, rowY);
-    const activeToken = isActive ? findActiveTokenIndex(line, t) : -1;
+    const activeToken = isActive && !preRollLine ? findActiveTokenIndex(line, t) : -1;
     for (let r = 0; r < rows.length; r += 1) {
       let x = contentX;
       for (const cell of rows[r].cells) {
@@ -1667,7 +1691,9 @@ function renderNeonTerminal(p: CodeTemplateFrameParams): void {
   const lineH = fontSize * 1.62;
   const leftX = w * 0.085;
   const topY = h * 0.2;
-  const activeIdx = findActiveLine(lines, t);
+  const trueNeonIdx = findActiveLine(lines, t);
+  const preRoll = trueNeonIdx < 0 && isPreRoll(lines, t);
+  const activeIdx = trueNeonIdx >= 0 ? trueNeonIdx : preRoll ? 0 : -1;
 
   ctx.save();
   applyCamera(ctx, w, h, t, 0.55);
@@ -1692,8 +1718,11 @@ function renderNeonTerminal(p: CodeTemplateFrameParams): void {
     const y = topY + row * lineH + fontSize;
     const isActive = i === activeIdx;
     const text = getLineText(line);
-    const cells = applyTimings(buildCells(text), line, text);
-    const activeToken = isActive ? findActiveTokenIndex(line, t) : -1;
+    const preRollLine = preRoll && i === 0;
+    const cells = preRollLine
+      ? applyPreRollTimings(buildCells(text), t, line.start)
+      : applyTimings(buildCells(text), line, text);
+    const activeToken = isActive && !preRollLine ? findActiveTokenIndex(line, t) : -1;
     const alpha = isActive ? 1 : clamp(0.3 - (activeIdx - i) * 0.06, 0.08, 0.3);
 
     ctx.save();
@@ -1711,7 +1740,7 @@ function renderNeonTerminal(p: CodeTemplateFrameParams): void {
 
     const prefixX = leftX + fontSize * 1.05;
     const maxW = w - prefixX - w * 0.07;
-    const timeForLine = isActive ? Math.max(t, line.start) : 999999;
+    const timeForLine = isActive ? (preRoll && i === 0 ? t : Math.max(t, line.start)) : 999999;
     const visible = cells.filter((c) => c.appearAt <= timeForLine);
     const {rows, charW} = layoutCells(ctx, visible, fontSize, maxW);
     let cursorX = prefixX;
@@ -1817,7 +1846,9 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
   ctx.fillText(settings.codeLang === 'py' ? 'Python' : 'JavaScript', w * 0.93, h * 0.055);
   ctx.restore();
 
-  const activeIdx = findActiveLine(lines, t);
+  const trueRealIdx = findActiveLine(lines, t);
+  const preRoll = trueRealIdx < 0 && isPreRoll(lines, t);
+  const activeIdx = trueRealIdx >= 0 ? trueRealIdx : preRoll ? 0 : -1;
   const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
   const fontSize = Math.min(w * 0.074, minDim * 0.095) * fontScale;
   const maxWidth = w * 0.86;
@@ -1854,11 +1885,13 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
 
   if (activeLine) {
     const text = getLineText(activeLine);
-    const cells = applyTimings(buildRealCodeCells(text), activeLine, text);
-    const activeToken = findActiveTokenIndex(activeLine, t);
+    const cells = preRoll
+      ? applyPreRollTimings(buildRealCodeCells(text), t, activeLine.start)
+      : applyTimings(buildRealCodeCells(text), activeLine, text);
+    const activeToken = preRoll ? -1 : findActiveTokenIndex(activeLine, t);
     const box = drawTimedBlock(ctx, {
       cells,
-      time: Math.max(t, activeLine.start),
+      time: preRoll ? t : Math.max(t, activeLine.start),
       activeToken,
       centerX: w / 2,
       centerY: h * 0.45,

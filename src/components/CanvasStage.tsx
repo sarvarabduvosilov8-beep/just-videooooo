@@ -70,7 +70,10 @@ export function CanvasStage({
       const canvas = canvasRef.current;
       if (canvas) {
         const activeProj = projectRef.current;
-        const dims = getCanvasDimensions(activeProj.settings.aspectRatio, '720p');
+        const dims = getCanvasDimensions(
+          activeProj.settings.aspectRatio,
+          activeProj.settings.exportQuality === '1080p' ? '1080p' : '720p'
+        );
         if (canvas.width !== dims.width || canvas.height !== dims.height) {
           canvas.width = dims.width;
           canvas.height = dims.height;

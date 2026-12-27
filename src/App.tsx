@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {Check, Play, RotateCcw, ShieldCheck, Upload, Video, Wand2} from 'lucide-react';
+import {Bookmark, Check, FileUp, Film, Play, RotateCcw, ShieldCheck, Upload, Video, Wand2} from 'lucide-react';
 import {Image as ImageIcon} from 'lucide-react';
 import {GlassButton} from '@/components/liquid-glass/glass-button';
 import {GlassTabs} from '@/components/liquid-glass/glass-tabs';
@@ -9,7 +9,9 @@ import {AdminPanelModal} from './components/AdminPanelModal';
 import {CanvasStage} from './components/CanvasStage';
 import {ExportModal} from './components/ExportModal';
 import {TemplateThumb} from './components/TemplateThumb';
+import {VideoGallery} from './components/VideoGallery';
 import type {
+  AspectRatio,
   LyricLine,
   ProjectData,
   QuotaSnapshot,
@@ -26,12 +28,14 @@ import {createDemoProject, DEMO_MEDIA_URL} from './utils/demoData';
 import {
   buildLinesFromGroq,
   buildLinesFromPlainText,
+  buildLinesFromSrt,
   DEFAULT_SETTINGS,
   formatTimeShort,
   makeOutroTitle,
   slugifyFileName,
 } from './utils/formatter';
 import {readJsonSafe} from './utils/safeFetch';
+import {loadStylePreset, saveStylePreset, type StylePreset} from './utils/stylePreset';
 import {
   deleteAudioBlob,
   deleteBgImageBlob,
@@ -104,6 +108,22 @@ function linesToText(lines: LyricLine[]): string {
     .join('\n');
 }
 
+function presetSettingsPatch(preset: StylePreset): Partial<VisualSettings> {
+  return {
+    theme: preset.theme,
+    templateMode: preset.templateMode,
+    accentColor: preset.accentColor,
+    argColor: preset.argColor,
+    brandName: preset.brandName,
+    tagline: preset.tagline,
+    handle: preset.handle,
+    songLine: preset.songLine,
+    codeLang: preset.codeLang,
+    useAiImages: preset.useAiImages,
+    bgDarkness: preset.bgDarkness,
+  };
+}
+
 export default function App() {
   const [projects, setProjects] = useState<ProjectData[]>(() => {
     const saved = loadSavedProjects().map(normalizeProject);
@@ -145,8 +165,25 @@ export default function App() {
 
   const [exportOpen, setExportOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [presetMsg, setPresetMsg] = useState<string | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('kodlyric_admin_token_v1');
+    } catch {
+      return null;
+    }
+  });
   const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
+
+  useEffect(() => {
+    try {
+      if (adminToken) localStorage.setItem('kodlyric_admin_token_v1', adminToken);
+      else localStorage.removeItem('kodlyric_admin_token_v1');
+    } catch {
+      // ignore
+    }
+  }, [adminToken]);
 
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -157,6 +194,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const bgInputRef = useRef<HTMLInputElement | null>(null);
+  const lyricsFileRef = useRef<HTMLInputElement | null>(null);
   const bgUrlRef = useRef<string | null>(null);
   const defaultsAppliedRef = useRef(false);
 
@@ -461,12 +499,14 @@ export default function App() {
       audioName: file.name,
       audioSourceType: 'indexeddb',
       audioMimeType: file.type || 'audio/mpeg',
-      duration: probedDuration > 0 ? Number(probedDuration.toFixed(2)) : prev.duration,
+      duration: probedDuration > 0 ? Number(probedDuration.toFixed(2)) : 30,
+      lines: [],
       settings: {
         ...prev.settings,
         outroTitle: makeOutroTitle(file.name),
       },
     }));
+    setLyricsText('');
     setCurrentTime(0);
     setSeekVersion((v) => v + 1);
     triggerHaptic('success');
@@ -572,8 +612,25 @@ export default function App() {
         throw new Error("Fayl ma'lumotlarini o'qib bo'lmadi. Boshqa fayl tanlab ko'ring.");
       }
 
+      const MIME_EXT: Record<string, string> = {
+        'audio/mpeg': '.mp3',
+        'audio/mp3': '.mp3',
+        'audio/mp4': '.m4a',
+        'audio/x-m4a': '.m4a',
+        'audio/m4a': '.m4a',
+        'audio/wav': '.wav',
+        'audio/x-wav': '.wav',
+        'audio/ogg': '.ogg',
+        'audio/flac': '.flac',
+        'audio/webm': '.webm',
+        'video/mp4': '.mp4',
+        'video/webm': '.webm',
+        'video/quicktime': '.mov',
+      };
       const extMatch = filename.match(/\.(mp3|wav|m4a|mp4|mpeg|mpga|ogg|oga|flac|webm|mov)$/i);
-      const safeExt = extMatch ? extMatch[0].toLowerCase() : '.mp3';
+      const safeExt = extMatch
+        ? extMatch[0].toLowerCase()
+        : MIME_EXT[(mimeType || '').toLowerCase()] || '.mp3';
       const safeAsciiName =
         (filename.replace(/\.[^/.]+$/, '').replace(/[^\w.-]/g, '_').replace(/_+/g, '_').slice(0, 60) ||
           'audio_track') + safeExt;
@@ -640,7 +697,7 @@ export default function App() {
 
       updateActiveProject((prev) => ({
         ...prev,
-        duration: payload.duration > 0 ? Math.max(prev.duration, payload.duration) : prev.duration,
+        duration: payload.duration > 0 ? Number(payload.duration.toFixed(2)) : prev.duration,
         lines: newLines,
       }));
       setLyricsText(linesToText(newLines));
@@ -668,17 +725,32 @@ export default function App() {
     setActiveId(demo.id);
   };
 
-  const handleCreateProject = () => {
+  const handleCreateProject = async () => {
     const defaults = serverStatus?.templateDefaults;
-    const proj = createEmptyProject(
-      defaults
-        ? {
-            fontSize: defaults.fontSize,
-            grainIntensity: defaults.grain,
-            glitchIntensity: defaults.glitch,
-          }
-        : undefined
-    );
+    const overrides: Partial<VisualSettings> = {};
+    if (defaults) {
+      overrides.fontSize = defaults.fontSize;
+      overrides.grainIntensity = defaults.grain;
+      overrides.glitchIntensity = defaults.glitch;
+      if (typeof defaults.bgDarkness === 'number') overrides.bgDarkness = defaults.bgDarkness;
+    }
+    const proj = createEmptyProject(overrides);
+    const preset = loadStylePreset();
+    if (preset) {
+      proj.settings = {...proj.settings, ...presetSettingsPatch(preset)};
+      if (proj.audioSourceType === 'none') {
+        if (preset.theme === 'kod-sher') proj.duration = preset.templateMode === 'fast' ? 33 : 45;
+        else if (preset.theme === 'real-code') proj.duration = 15;
+      }
+      if (preset.hasLogo) {
+        const blob = await loadAudioBlob('preset_logo');
+        if (blob) {
+          await saveLogoBlob(proj.id, blob);
+          proj.logoSourceType = 'indexeddb';
+          proj.logoName = preset.logoName;
+        }
+      }
+    }
     setProjects((prev) => [proj, ...prev]);
     setActiveId(proj.id);
     setLyricsText('');
@@ -756,6 +828,88 @@ export default function App() {
     handleSeek(0);
   };
 
+  const handleImportLyricsFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        setTranscribeError("Fayl bo'sh.");
+        return;
+      }
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.srt') || text.includes('-->')) {
+        const lines = buildLinesFromSrt(text);
+        if (lines.length === 0) {
+          setTranscribeError("SRT fayldan vaqtli qatorlar topilmadi.");
+          return;
+        }
+        const lastEnd = lines[lines.length - 1].end;
+        updateActiveProject((prev) => ({
+          ...prev,
+          lines,
+          duration: prev.audioSourceType === 'none' ? Number((lastEnd + 0.4).toFixed(2)) : prev.duration,
+        }));
+        setLyricsText(linesToText(lines));
+      } else {
+        const clean = text
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .join('\n');
+        const lines = buildLinesFromPlainText(clean, activeProject.duration > 0 ? activeProject.duration : 45);
+        if (lines.length === 0) {
+          setTranscribeError("Matn fayldan qatorlar topilmadi.");
+          return;
+        }
+        updateActiveProject((prev) => ({...prev, lines}));
+        setLyricsText(clean);
+      }
+      setTranscribeError(null);
+    } catch {
+      setTranscribeError("Faylni o'qib bo'lmadi.");
+    }
+  };
+
+  const handleSavePreset = async () => {
+    let hasLogo = false;
+    if (activeProject.logoSourceType === 'indexeddb') {
+      const blob = await loadLogoBlob(activeProject.id);
+      if (blob) {
+        await saveAudioBlob('preset_logo', blob);
+        hasLogo = true;
+      }
+    }
+    saveStylePreset(settings, activeProject.logoName, hasLogo);
+    setPresetMsg('Uslub saqlandi ✓');
+    setTimeout(() => setPresetMsg(null), 2500);
+  };
+
+  const handleApplyPreset = async () => {
+    const preset = loadStylePreset();
+    if (!preset) {
+      setPresetMsg("Saqlangan uslub yo'q");
+      setTimeout(() => setPresetMsg(null), 2500);
+      return;
+    }
+    let logoSrc: 'indexeddb' | 'none' = activeProject.logoSourceType || 'none';
+    let logoName = activeProject.logoName;
+    if (preset.hasLogo) {
+      const blob = await loadAudioBlob('preset_logo');
+      if (blob) {
+        await saveLogoBlob(activeProject.id, blob);
+        logoSrc = 'indexeddb';
+        logoName = preset.logoName;
+      }
+    }
+    updateActiveProject((prev) => ({
+      ...prev,
+      logoSourceType: logoSrc,
+      logoName,
+      settings: {...prev.settings, ...presetSettingsPatch(preset)},
+    }));
+    setPresetMsg("Uslub qo'llandi ✓");
+    setTimeout(() => setPresetMsg(null), 2500);
+  };
+
   const hasAudio = activeProject.audioSourceType !== 'none';
   const isKodSher = settings.theme === 'kod-sher';
   const isRealCode = settings.theme === 'real-code';
@@ -796,6 +950,14 @@ export default function App() {
           >
             Demo
           </button>
+          <GlassButton
+            size="md"
+            material="tinted"
+            className="w-10 !px-0 bg-white/10 text-white"
+            aria-label="Mening videolarim"
+            icon={<Film className="h-4 w-4" />}
+            onClick={() => setGalleryOpen(true)}
+          />
           <GlassButton
             size="md"
             material="tinted"
@@ -1023,6 +1185,28 @@ export default function App() {
             Har qator bitta satr. <span className="font-mono">//</span> bilan boshlasangiz izoh bo&apos;ladi.
             Whisper bosilsa matn qo&apos;shiq vaqtiga sinxron yoziladi.
           </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <input
+              ref={lyricsFileRef}
+              type="file"
+              accept=".txt,.srt,text/plain"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImportLyricsFile(f);
+                e.target.value = '';
+              }}
+            />
+            <GlassButton
+              size="sm"
+              material="tinted"
+              className="bg-white/12 text-white"
+              icon={<FileUp className="h-3.5 w-3.5" />}
+              onClick={() => lyricsFileRef.current?.click()}
+            >
+              Fayldan yuklash (.txt / .srt)
+            </GlassButton>
+          </div>
         </section>
 
         {/* STEP 3 — Template & style */}
@@ -1069,6 +1253,35 @@ export default function App() {
               />
             </div>
           )}
+
+          {/* Format: aspect ratio + quality */}
+          <div className="mt-3 space-y-2">
+            <div className="flex justify-center">
+              <GlassTabs
+                aria-label="Kadr nisbati"
+                size="md"
+                value={settings.aspectRatio}
+                onValueChange={(v) => handleUpdateSettings({aspectRatio: v as AspectRatio})}
+                options={[
+                  {value: '9:16', label: '9:16'},
+                  {value: '1:1', label: '1:1'},
+                  {value: '16:9', label: '16:9'},
+                ]}
+              />
+            </div>
+            <div className="flex justify-center">
+              <GlassTabs
+                aria-label="Sifat"
+                size="md"
+                value={settings.exportQuality}
+                onValueChange={(v) => handleUpdateSettings({exportQuality: v as '720p' | '1080p'})}
+                options={[
+                  {value: '720p', label: '720p'},
+                  {value: '1080p', label: '1080p'},
+                ]}
+              />
+            </div>
+          </div>
 
           {isKodSher && (
             <div className="mt-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2">
@@ -1236,6 +1449,26 @@ export default function App() {
             )}
           </div>
 
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <GlassButton
+              size="md"
+              material="tinted"
+              className="bg-white/12 text-white"
+              icon={<Bookmark className="h-4 w-4" />}
+              onClick={() => void handleSavePreset()}
+            >
+              Uslubni saqlash
+            </GlassButton>
+            <GlassButton
+              size="md"
+              className="px-4 text-white"
+              onClick={() => void handleApplyPreset()}
+            >
+              Uslubni qo&apos;llash
+            </GlassButton>
+            {presetMsg && <span className="text-[10px] text-emerald-400">{presetMsg}</span>}
+          </div>
+
           <details className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3">
             <summary className="cursor-pointer text-[11px] font-semibold text-[#C9C9D4]">
               Qo&apos;shimcha sozlamalar
@@ -1350,6 +1583,16 @@ export default function App() {
         onLogout={() => setAdminToken(null)}
         onSettingsChanged={refreshQuota}
         onClose={() => setAdminOpen(false)}
+      />
+
+      <VideoGallery
+        open={galleryOpen}
+        isAdmin={Boolean(quota?.unlimited)}
+        onClose={() => setGalleryOpen(false)}
+        onCreateNew={() => {
+          setGalleryOpen(false);
+          window.scrollTo({top: 0, behavior: 'smooth'});
+        }}
       />
     </div>
   );
