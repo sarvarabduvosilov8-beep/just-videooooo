@@ -492,8 +492,10 @@ function applyGlitch(
 ): void {
   ensureCanvasPair(w, h);
   if (!snapCanvas || !tintCanvas) return;
-  const snap = snapCanvas.getContext('2d');
-  const tint = tintCanvas.getContext('2d');
+  const snapEl: HTMLCanvasElement = snapCanvas;
+  const tintEl: HTMLCanvasElement = tintCanvas;
+  const snap = snapEl.getContext('2d');
+  const tint = tintEl.getContext('2d');
   if (!snap || !tint) return;
   snap.clearRect(0, 0, w, h);
   snap.drawImage(ctx.canvas, 0, 0, w, h, 0, 0, w, h);
@@ -504,20 +506,20 @@ function applyGlitch(
   // base frame slightly zoomed for a zoom-blur flash feel
   ctx.save();
   ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(snapCanvas, -w * 0.008, -h * 0.006, w * 1.016, h * 1.012);
+  ctx.drawImage(snapEl, -w * 0.008, -h * 0.006, w * 1.016, h * 1.012);
 
   // red / cyan RGB split
   const drawTinted = (color: string, offsetX: number) => {
     tint.clearRect(0, 0, w, h);
     tint.globalCompositeOperation = 'source-over';
-    tint.drawImage(snapCanvas, 0, 0);
+    tint.drawImage(snapEl, 0, 0);
     tint.globalCompositeOperation = 'multiply';
     tint.fillStyle = color;
     tint.fillRect(0, 0, w, h);
     tint.globalCompositeOperation = 'source-over';
     ctx.globalCompositeOperation = 'screen';
     ctx.globalAlpha = 0.6;
-    ctx.drawImage(tintCanvas, offsetX, 0);
+    ctx.drawImage(tintEl, offsetX, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
   };
@@ -530,7 +532,7 @@ function applyGlitch(
     const sy = Math.floor(hash01(frame * 3 + i) * h);
     const sh = Math.max(8, Math.floor((0.02 + hash01(frame + i * 9) * 0.05) * h));
     const shift = (hash01(frame * 7 + i) - 0.5) * w * 0.12 * (0.5 + strength);
-    ctx.drawImage(snapCanvas, 0, sy, w, sh, shift, sy, w, sh);
+    ctx.drawImage(snapEl, 0, sy, w, sh, shift, sy, w, sh);
   }
 
   // brief flicker
