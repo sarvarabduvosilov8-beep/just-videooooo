@@ -690,7 +690,9 @@ export default function App() {
       }
 
       setTranscribeStage('Subtitr qatorlari tuzilmoqda...');
-      const newLines = buildLinesFromGroq(payload.words || [], payload.segments || [], 'mixed');
+      const newLines = buildLinesFromGroq(payload.words || [], payload.segments || [], 'mixed')
+        .slice()
+        .sort((a, b) => a.start - b.start);
       if (newLines.length === 0) {
         throw new Error("Audioda aniq nutq yoki qo'shiq matni topilmadi.");
       }
@@ -1347,39 +1349,6 @@ export default function App() {
                 className="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0"
               />
             </label>
-          </div>
-
-          <div className="mt-3 space-y-2">
-            <input
-              type="text"
-              value={settings.brandName}
-              onChange={(e) => handleUpdateSettings({brandName: e.target.value})}
-              placeholder="Brend nomi (masalan: MEZZANINE)"
-              className="glass-input w-full rounded-lg px-3 py-2 text-[11px]"
-            />
-            <input
-              type="text"
-              value={settings.tagline}
-              onChange={(e) => handleUpdateSettings({tagline: e.target.value})}
-              placeholder="Tagline"
-              className="glass-input w-full rounded-lg px-3 py-2 text-[11px]"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={settings.handle}
-                onChange={(e) => handleUpdateSettings({handle: e.target.value})}
-                placeholder="@handle"
-                className="glass-input w-full rounded-lg px-3 py-2 font-mono text-[11px]"
-              />
-              <input
-                type="text"
-                value={settings.songLine}
-                onChange={(e) => handleUpdateSettings({songLine: e.target.value})}
-                placeholder="Qo'shiq satri / nomi"
-                className="glass-input w-full rounded-lg px-3 py-2 text-[11px]"
-              />
-            </div>
           </div>
 
           <div className="mt-3 flex items-center gap-2">

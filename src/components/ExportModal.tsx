@@ -315,8 +315,14 @@ export function ExportModal({
       }
 
       // Kod-She'r: generate / reuse 4 AI background images (Pollinations) before rendering
+      // Skipped when the user uploaded their own background image or video
       let gallery: HTMLImageElement[] | null = null;
-      if (project.settings.theme === 'kod-sher' && project.settings.useAiImages) {
+      if (
+        project.settings.theme === 'kod-sher' &&
+        project.settings.useAiImages &&
+        !bgImageElement &&
+        !bgVideoElement
+      ) {
         setStatusMsg('AI fon rasmlari tayyorlanmoqda...');
         try {
           const res = await getKodSherGallery(project, (done, total) => {
@@ -325,6 +331,15 @@ export function ExportModal({
           gallery = res.images.length > 0 ? res.images : null;
         } catch {
           gallery = null;
+        }
+      }
+
+      // Keep background video paused so per-frame seeking in the fast exporter is exact
+      if (bgVideoElement) {
+        try {
+          bgVideoElement.pause();
+        } catch {
+          // ignore
         }
       }
 

@@ -265,7 +265,7 @@ export function attachApiRoutes(app: express.Express): void {
       adminRequiresSetup: !hasEnvAdmin && !store.adminCredential,
       miniAppUrl: getMiniAppUrl(),
       maxUploadBytes: MAX_UPLOAD_BYTES,
-      model: 'whisper-large-v3-turbo',
+      model: 'whisper-large-v3',
       templateDefaults: {
         fontSize: store.settings.templateFontSize,
         grain: store.settings.templateGrain,
@@ -686,7 +686,7 @@ export function attachApiRoutes(app: express.Express): void {
         const blob = new Blob([uint8], {type: mimeType});
 
         formData.append('file', blob, safeName);
-        formData.append('model', 'whisper-large-v3-turbo');
+        formData.append('model', 'whisper-large-v3');
         formData.append('response_format', 'verbose_json');
         formData.append('timestamp_granularities[]', 'word');
         formData.append('timestamp_granularities[]', 'segment');
@@ -744,6 +744,7 @@ export function attachApiRoutes(app: express.Express): void {
                 text: String(seg.text || '').trim(),
               }))
               .filter((s) => s.text.length > 0)
+              .sort((a, b) => a.start - b.start)
           : [];
 
         const rawWords: GroqWord[] = Array.isArray(data.words)
@@ -754,6 +755,7 @@ export function attachApiRoutes(app: express.Express): void {
                 end: Math.max(Number(w.start) || 0, Number(w.end) || 0),
               }))
               .filter((w) => w.word.length > 0)
+              .sort((a, b) => a.start - b.start)
           : [];
 
         const words = rawWords.length > 0 ? rawWords : buildFallbackWords(segments);

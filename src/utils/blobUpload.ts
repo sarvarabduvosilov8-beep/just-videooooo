@@ -27,7 +27,7 @@ export async function uploadTempBlobToVercel(
     access,
     handleUploadUrl: '/api/blob/upload-token',
     contentType: normalizeContentType(mimeType),
-    multipart: blob.size > 4 * 1024 * 1024,
+    multipart: blob.size > 24 * 1024 * 1024,
     onUploadProgress: (evt) => {
       if (onProgress && Number.isFinite(evt.percentage)) {
         onProgress(Math.round(evt.percentage));

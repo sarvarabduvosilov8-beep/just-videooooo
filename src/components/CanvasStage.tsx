@@ -113,13 +113,13 @@ export function CanvasStage({
   const ar = project.settings.aspectRatio;
   const aspectClass =
     ar === '9:16'
-      ? 'aspect-[9/16] h-full max-h-[calc(100%-8px)] w-auto'
+      ? 'aspect-[9/16] h-[42vh] max-h-full w-auto max-w-full'
       : ar === '16:9'
-        ? 'aspect-[16/9] w-full max-w-[820px] max-h-[calc(100%-8px)] h-auto'
-        : 'aspect-square h-full max-h-[calc(100%-8px)] max-w-[540px] w-auto';
+        ? 'aspect-[16/9] w-full max-w-[560px] max-h-[30vh] h-auto'
+        : 'aspect-square h-[36vh] max-h-full w-auto max-w-full';
 
   return (
-    <div className="relative flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden bg-transparent px-4 py-4">
+    <div className="relative flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden bg-transparent px-3 py-2">
       <button
         type="button"
         onClick={onTogglePlay}

@@ -394,6 +394,32 @@ function drawBackgroundImage(
   }
 }
 
+function drawBackgroundVideo(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  width: number,
+  height: number,
+  settings: VisualSettings,
+  extraDim = 0
+): void {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return;
+  const coverScale = Math.max(width / vw, height / vh);
+  const dw = vw * coverScale;
+  const dh = vh * coverScale;
+  try {
+    ctx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+  } catch {
+    return;
+  }
+  const dim = clamp((settings.bgImageDim ?? 0.58) + extraDim, 0, 0.94);
+  if (dim > 0.01) {
+    ctx.fillStyle = `rgba(10, 9, 12, ${dim.toFixed(3)})`;
+    ctx.fillRect(0, 0, width, height);
+  }
+}
+
 export interface RenderFrameParams {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -461,8 +487,11 @@ export function renderKineticFrame(params: RenderFrameParams): void {
     outroAlpha = clamp((time - outroStart) / 0.85, 0, 1);
   }
 
-  // Base background fill or custom uploaded background photo
-  if (bgImage && bgImage.complete && bgImage.naturalWidth > 0) {
+  // Base background fill or custom uploaded background photo / video
+  const hasBgVideo = Boolean(bgVideo && bgVideo.readyState >= 2 && bgVideo.videoWidth > 0);
+  if (hasBgVideo && bgVideo) {
+    drawBackgroundVideo(ctx, bgVideo, width, height, settings);
+  } else if (bgImage && bgImage.complete && bgImage.naturalWidth > 0) {
     drawBackgroundImage(ctx, bgImage, width, height, time, settings, scale);
   } else {
     if (settings.theme === 'terminal') {
@@ -501,7 +530,10 @@ export function renderKineticFrame(params: RenderFrameParams): void {
   const chromeBarH = hasFrame ? Math.round(44 * scale) : 0;
 
   if (hasFrame) {
-    const hasBg = Boolean(bgImage && bgImage.complete && bgImage.naturalWidth > 0);
+    const hasBg = Boolean(
+      (bgImage && bgImage.complete && bgImage.naturalWidth > 0) ||
+        (bgVideo && bgVideo.readyState >= 2 && bgVideo.videoWidth > 0)
+    );
     const frameAlpha = hasBg ? clamp(settings.bgFrameOpacity ?? 0.78, 0.25, 1) : 1;
     ctx.save();
     drawRoundedRect(ctx, frameX, frameY, frameW, frameH, Math.round(20 * scale));

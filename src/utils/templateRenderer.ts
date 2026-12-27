@@ -55,9 +55,6 @@ const BRIGHT_WORDS = new Set([
   'cry', 'crya', 'face', 'heart', 'soul', 'eyes', 'rain', 'snow', 'light', 'shadow', 'gold',
 ]);
 
-const TAG_TEXTS = ['me', 'you', '2021', 'text', 'us', 'now', 'forever', '2017'];
-const CHIP_TEXTS = ['met in class', 'not-in-close', 'since forever', 'on read', 'still here'];
-
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
@@ -380,78 +377,87 @@ function drawTimedBlock(
   }
 ): {rows: TextRow[]; charW: number; totalRows: number; lineH: number; leftX: number; topY: number; visibleCount: number} {
   const {cells, time, activeToken, fontSize, maxWidth, accent, secondary, glow} = opts;
-  const visible: TimedCell[] = [];
-  for (let i = 0; i < cells.length; i += 1) {
-    if (cells[i].appearAt <= time) visible.push(cells[i]);
-    else break;
-  }
-  const {rows, charW} = layoutCells(ctx, visible, fontSize, maxWidth);
+  const alpha = opts.alpha ?? 1;
+
+  // Stable layout from the full line so wrapped rows never jump while typing
+  const {rows, charW} = layoutCells(ctx, cells, fontSize, maxWidth);
   const lineH = Math.round(fontSize * 1.42);
   const totalRows = Math.max(1, rows.length);
-  const maxRowCols = Math.max(1, Math.floor(maxWidth / charW));
-  const leftX = opts.centerX - (Math.min(Math.max(visible.length, 1), maxRowCols) * charW) / 2;
+  const maxCols = Math.max(1, ...rows.map((r) => r.cells.length));
+  const leftX = opts.centerX - (maxCols * charW) / 2;
   const topY = opts.centerY - (totalRows * lineH) / 2 + fontSize;
-  const alpha = opts.alpha ?? 1;
+
+  let visibleCount = 0;
+  for (let i = 0; i < cells.length; i += 1) {
+    if (cells[i].appearAt <= time) visibleCount += 1;
+    else break;
+  }
+
+  const accentCss = rgba(accent, 1);
+  const secondaryCss = rgba(secondary, 1);
 
   ctx.save();
   ctx.font = `700 ${fontSize}px ${MONO_FONT}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 
+  let remaining = visibleCount;
   let cursorX = leftX;
   let cursorY = topY;
 
   for (let r = 0; r < rows.length; r += 1) {
+    if (remaining <= 0) break;
     const row = rows[r];
     const y = topY + r * lineH;
-    // group consecutive cells that share the same final css colour
-    let runText = '';
-    let runColor = '';
-    let runActive = false;
-    const flush = () => {
-      if (!runText) return;
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = runColor;
-      if (runActive || runColor === rgba(accent, 1) || runColor === rgba(secondary, 1)) {
-        ctx.shadowColor = runColor;
-        ctx.shadowBlur = runActive ? glow * 1.6 : glow * 0.8;
-      }
-      ctx.fillText(runText, cursorX - runText.length * charW, y);
-      ctx.restore();
-      runText = '';
-      runActive = false;
-    };
-
-    let x = leftX;
-    for (let c = 0; c < row.cells.length; c += 1) {
-      const cell = row.cells[c];
-      const isActive = activeToken >= 0 && cell.tokenIndex === activeToken && cell.color !== 'muted' && cell.color !== 'punct';
-      const css = isActive ? '#ffffff' : colorToCss(cell.color, accent, secondary);
-      // active word: sung word glows in the accent colour
+    const take = Math.min(row.cells.length, remaining);
+    remaining -= take;
+    let col = 0;
+    while (col < take) {
+      const cell = row.cells[col];
+      const isActive =
+        activeToken >= 0 && cell.tokenIndex === activeToken && cell.color !== 'muted' && cell.color !== 'punct';
+      const x = leftX + col * charW;
       if (isActive) {
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = rgba(accent, 1);
-        ctx.shadowColor = rgba(accent, 1);
+        ctx.fillStyle = accentCss;
+        ctx.shadowColor = accentCss;
         ctx.shadowBlur = glow * 2.2;
         ctx.fillText(cell.ch, x, y);
         ctx.restore();
-      } else if (css === runColor && runColor !== '') {
-        runText += cell.ch;
-      } else {
-        flush();
-        runColor = css;
-        runText = cell.ch;
-        ctx.fillStyle = runColor;
+        col += 1;
+        continue;
       }
-      x += charW;
-      cursorX = x;
-      cursorY = y;
+      const css = colorToCss(cell.color, accent, secondary);
+      let text = cell.ch;
+      let j = col + 1;
+      while (j < take) {
+        const nx = row.cells[j];
+        const nxActive =
+          activeToken >= 0 && nx.tokenIndex === activeToken && nx.color !== 'muted' && nx.color !== 'punct';
+        if (nxActive) break;
+        if (colorToCss(nx.color, accent, secondary) !== css) break;
+        text += nx.ch;
+        j += 1;
+      }
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = css;
+      if (css === accentCss || css === secondaryCss) {
+        ctx.shadowColor = css;
+        ctx.shadowBlur = glow * 0.8;
+      }
+      ctx.fillText(text, x, y);
+      ctx.restore();
+      col = j;
     }
-    flush();
+    cursorX = leftX + take * charW;
+    cursorY = y;
   }
-  // chromatic aberration accent layer for active/first row cells (subtle, cheap)
+  if (visibleCount === 0) {
+    cursorX = leftX;
+    cursorY = topY;
+  }
   ctx.restore();
 
   if (opts.lineNumbers) {
@@ -466,7 +472,7 @@ function drawTimedBlock(
   }
 
   if (opts.showCursor) {
-    const typing = visible.length < cells.length;
+    const typing = visibleCount < cells.length;
     const blink = typing || Math.floor(time * 2.2) % 2 === 0;
     if (blink) {
       ctx.save();
@@ -496,7 +502,7 @@ function drawTimedBlock(
     }
   }
 
-  return {rows, charW, totalRows, lineH, leftX, topY, visibleCount: visible.length};
+  return {rows, charW, totalRows, lineH, leftX, topY, visibleCount};
 }
 
 function getWordBoxes(
@@ -505,16 +511,24 @@ function getWordBoxes(
   leftX: number,
   topY: number,
   lineH: number
-): Array<{word: string; x: number; y: number; w: number; tokenIndex: number}> {
-  const boxes: Array<{word: string; x: number; y: number; w: number; tokenIndex: number}> = [];
+): Array<{word: string; x: number; y: number; w: number; tokenIndex: number; cellStart: number}> {
+  const boxes: Array<{word: string; x: number; y: number; w: number; tokenIndex: number; cellStart: number}> = [];
   for (let r = 0; r < rows.length; r += 1) {
     let col = 0;
     let startCol = -1;
     let word = '';
     let tokenIndex = -1;
+    const rowStart = rows[r].startIdx || 0;
     const push = () => {
       if (word) {
-        boxes.push({word, x: leftX + startCol * charW, y: topY + r * lineH, w: word.length * charW, tokenIndex});
+        boxes.push({
+          word,
+          x: leftX + startCol * charW,
+          y: topY + r * lineH,
+          w: word.length * charW,
+          tokenIndex,
+          cellStart: rowStart + startCol,
+        });
       }
       word = '';
       startCol = -1;
@@ -572,7 +586,15 @@ function drawSceneBackground(
   const gallery = (p.gallery || []).filter(Boolean) as HTMLImageElement[];
   let drawn = false;
 
-  if (gallery.length > 0) {
+  // User-provided background media always wins over AI gallery images
+  if (p.bgVideo) {
+    drawn = drawCoverMedia(ctx, p.bgVideo, w, h, 1.03 + 0.035 * Math.sin(t * 0.2), 1) || drawn;
+  }
+  if (!drawn && p.bgImage) {
+    const zoom = 1.04 + 0.07 * (0.5 + 0.5 * Math.sin(t * 0.09 + 0.4));
+    drawn = drawCoverMedia(ctx, p.bgImage, w, h, zoom, 1) || drawn;
+  }
+  if (!drawn && gallery.length > 0) {
     const segLen = Math.max(1.4, duration / gallery.length);
     const idx = Math.floor(t / segLen) % gallery.length;
     const local = (t % segLen) / segLen;
@@ -583,13 +605,6 @@ function drawSceneBackground(
       const prev = gallery[(idx - 1 + gallery.length) % gallery.length];
       drawCoverMedia(ctx, prev, w, h, 1.15, 1 - local / fadeFrac);
     }
-  }
-  if (!drawn && p.bgVideo) {
-    drawn = drawCoverMedia(ctx, p.bgVideo, w, h, 1.03 + 0.035 * Math.sin(t * 0.2), 1);
-  }
-  if (!drawn && p.bgImage) {
-    const zoom = 1.04 + 0.07 * (0.5 + 0.5 * Math.sin(t * 0.09 + 0.4));
-    drawn = drawCoverMedia(ctx, p.bgImage, w, h, zoom, 1);
   }
 
   if (drawn) {
@@ -806,75 +821,6 @@ function findActiveLine(lines: LyricLine[], t: number): number {
   return idx;
 }
 
-function drawTagPill(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  label: string,
-  bg: string,
-  fg: string,
-  fontSize: number,
-  alpha: number
-): void {
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.font = `700 ${Math.round(fontSize)}px ${MONO_FONT}`;
-  const textW = ctx.measureText(label).width;
-  const padX = fontSize * 0.55;
-  const hgt = fontSize * 1.5;
-  const wid = textW + padX * 2;
-  roundRectPath(ctx, x - wid / 2, y - hgt / 2, wid, hgt, hgt / 2);
-  ctx.fillStyle = bg;
-  ctx.fill();
-  ctx.fillStyle = fg;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, x, y + fontSize * 0.05);
-  ctx.restore();
-}
-
-function drawLockIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number, color: Rgb, alpha: number): void {
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.strokeStyle = rgba(color, 1);
-  ctx.fillStyle = rgba(color, 1);
-  ctx.lineWidth = Math.max(1.5, size * 0.16);
-  ctx.beginPath();
-  ctx.arc(cx, cy - size * 0.15, size * 0.3, Math.PI, 0);
-  ctx.stroke();
-  roundRectPath(ctx, cx - size * 0.42, cy - size * 0.05, size * 0.84, size * 0.62, size * 0.14);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawMetaChip(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  text: string,
-  fontSize: number,
-  accent: Rgb,
-  alpha: number
-): void {
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.font = `600 ${Math.round(fontSize)}px ${MONO_FONT}`;
-  const maxW = ctx.measureText(text).width;
-  const padX = fontSize * 0.7;
-  const hgt = fontSize * 2;
-  roundRectPath(ctx, x, y, maxW + padX * 2, hgt, fontSize * 0.7);
-  ctx.fillStyle = 'rgba(8,8,10,0.82)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.fillStyle = rgba(accent, 0.95);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, x + padX, y + hgt * 0.54);
-  ctx.restore();
-}
-
 function drawWavyUnderline(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -976,7 +922,7 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
       ? applyPreRollTimings(buildCells(text), t, activeLine.start)
       : applyTimings(buildCells(text), activeLine, text);
     const activeToken = preRoll ? -1 : findActiveTokenIndex(activeLine, t);
-    const box = drawTimedBlock(ctx, {
+    drawTimedBlock(ctx, {
       cells,
       time: t,
       activeToken,
@@ -992,73 +938,6 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
         ? {value: (activeIdx >= 0 ? activeIdx : 0) + 1, leftX: w * 0.075, color: '#8a8a96'}
         : undefined,
     });
-
-    const lineDone = !preRoll && cells.length > 0 && t > (cells[cells.length - 1].appearAt || 0) + 0.15;
-    if (lineDone && box.totalRows > 0) {
-      const boxes = getWordBoxes(box.rows, box.charW, box.leftX, box.topY, box.lineH);
-      const seed = hashStr(text);
-      const pop = easeOutCubic(clamp((t - activeLine.end + 0.35) / 0.35, 0, 1));
-      if (pop > 0.02) {
-        let tagUsed = 0;
-        let lockUsed = false;
-        for (let i = 0; i < boxes.length && tagUsed < 2; i += 1) {
-          const b = boxes[i];
-          const word = b.word.replace(/[^\p{L}\p{N}@#_]/gu, '');
-          if (word.length < 2) continue;
-          const lower = word.toLowerCase();
-          const isPronoun = lower === 'you' || lower === 'me' || lower === 'i' || lower === 'we' || lower === 'us';
-          if (!isPronoun && hashStr(word + seed) % 13 !== 0) continue;
-          const tag = isPronoun
-            ? lower === 'you' ? 'you' : lower === 'we' || lower === 'us' ? 'us' : 'me'
-            : TAG_TEXTS[hashStr(word) % TAG_TEXTS.length];
-          const useAccent = tagUsed === 0 || tag === 'me' || tag === 'you';
-          const pillX = b.x + b.w / 2;
-          const pillY = b.y - fontSize * 0.95 - pop * fontSize * 0.1;
-          ctx.save();
-          ctx.globalAlpha = pop * 0.8;
-          ctx.strokeStyle = rgba(secondary, 0.9);
-          ctx.lineWidth = Math.max(1.2, fontSize * 0.022);
-          ctx.beginPath();
-          ctx.moveTo(pillX, pillY + fontSize * 0.42);
-          ctx.lineTo(b.x + b.w / 2, b.y - fontSize * 0.12);
-          ctx.stroke();
-          ctx.restore();
-          drawTagPill(
-            ctx,
-            pillX,
-            pillY,
-            tag,
-            useAccent ? rgba(accent, 0.95) : rgba(secondary, 0.95),
-            useAccent ? '#ffffff' : '#0b0b0d',
-            Math.max(11, fontSize * 0.225),
-            pop
-          );
-          tagUsed += 1;
-        }
-        for (let i = 0; i < boxes.length && !lockUsed; i += 1) {
-          const b = boxes[i];
-          if (b.word.length < 3) continue;
-          if (hashStr(b.word + seed + 'lock') % 6 === 0) {
-            drawLockIcon(ctx, b.x + b.w / 2, b.y + fontSize * 0.4, Math.max(11, fontSize * 0.22), secondary, pop * 0.9);
-            lockUsed = true;
-          }
-        }
-      }
-    }
-
-    // metadata chip (subtle)
-    const chipFs = Math.max(10, fontSize * 0.18);
-    const seed = hashStr(text);
-    const chipY = box.topY + box.totalRows * box.lineH + fontSize * 0.34;
-    const chipAlpha = easeOutCubic(clamp((t - activeLine.start - 0.3) / 0.5, 0, 1)) * 0.9;
-    if (chipAlpha > 0.02) {
-      const hexA = (seed % 0xffff).toString(16).padStart(4, '0');
-      const year = 2016 + (seed % 6);
-      const days = 1000 + (seed % 2400);
-      drawMetaChip(ctx, w * 0.09, chipY, `${hexA}·${year} ${CHIP_TEXTS[seed % CHIP_TEXTS.length]}`, chipFs, accent, chipAlpha);
-      const daysStr = `${(days / 1000).toFixed(1)},${String(days % 1000).padStart(3, '0')} days`;
-      drawMetaChip(ctx, w * 0.09 + w * 0.34, chipY, daysStr, chipFs, secondary, chipAlpha * 0.9);
-    }
   } else if (t < 1.8) {
     ctx.save();
     ctx.globalAlpha = Math.floor(t * 2.2) % 2 === 0 ? 0.9 : 0.15;
@@ -1086,59 +965,6 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
 // ============================================================
 // 《KOD-SHE'R》 — fast (kinetic) mode
 // ============================================================
-
-function collectWords(lines: LyricLine[]): string[] {
-  const words: string[] = [];
-  for (const line of lines) {
-    const text = getLineText(line).replace(/^\/\/\s*/, '');
-    for (const part of text.split(/\s+/)) {
-      const clean = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-      if (clean.length >= 3) words.push(clean);
-    }
-  }
-  if (words.length === 0) words.push('you', 'try', 'push', 'why would i do it');
-  return words;
-}
-
-function drawBigWord(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  word: string,
-  local: number,
-  accent: Rgb,
-  secondary: Rgb,
-  fontScale: number,
-  isSecondary: boolean
-): void {
-  const dur = 0.95;
-  const p = clamp(local / dur, 0, 1);
-  const inP = easeOutCubic(clamp(p / 0.35, 0, 1));
-  const outP = easeInOut(clamp((p - 0.72) / 0.28, 0, 1));
-  const scale = lerp(2.4, 1, inP) * lerp(1, 0.84, outP);
-  const alpha = inP * (1 - outP);
-  const fontSize = Math.min(w * 0.24, h * 0.15) * fontScale * clamp(1.4 - word.length * 0.05, 0.42, 1.25);
-  const blur = (1 - inP) * 22 + outP * 10;
-
-  ctx.save();
-  ctx.translate(w / 2, h * 0.45);
-  ctx.scale(scale, scale);
-  ctx.rotate(Math.sin(p * 6 + word.length) * 0.025);
-  ctx.globalAlpha = alpha;
-  if (blur > 0.5) ctx.filter = `blur(${blur.toFixed(1)}px)`;
-  ctx.font = `800 ${Math.round(fontSize)}px ${SANS_FONT}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  // dark halo for readability over photos
-  ctx.lineWidth = fontSize * 0.08;
-  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-  ctx.strokeText(word, 0, 0);
-  ctx.fillStyle = isSecondary ? rgba(secondary, 1) : '#ffffff';
-  ctx.shadowColor = isSecondary ? rgba(secondary, 0.95) : rgba(accent, 0.95);
-  ctx.shadowBlur = fontSize * 0.3;
-  ctx.fillText(word, 0, 0);
-  ctx.restore();
-}
 
 function drawLoginWindow(
   ctx: CanvasRenderingContext2D,
@@ -1345,7 +1171,6 @@ function renderKodSherFast(p: CodeTemplateFrameParams): void {
   const hookEnd = 3 * k;
   const mainEnd = 22 * k;
   const tunnelEnd = Math.min(duration, 29 * k);
-  const words = collectWords(lines);
 
   if (t >= mainEnd && t < tunnelEnd) {
     drawTunnelScene(ctx, w, h, t - mainEnd, settings, accent, secondary, lines, t);
@@ -1357,7 +1182,7 @@ function renderKodSherFast(p: CodeTemplateFrameParams): void {
     return;
   }
 
-  // Background: AI gallery / photo / video with dark overlay, or dark
+  // Background: user photo/video, AI gallery, or dark
   const hasMedia = drawSceneBackground(p, {
     darkness: settings.bgDarkness ?? 0.62,
     glow: accent,
@@ -1370,16 +1195,13 @@ function renderKodSherFast(p: CodeTemplateFrameParams): void {
   }
   drawVignette(ctx, w, h, 0.68);
 
-  if (t < hookEnd) {
-    const word = words[0] || 'you';
-    drawBigWord(ctx, w, h, word, (t / hookEnd) * 0.9, accent, secondary, fontScale, false);
-  } else if (t < mainEnd) {
-    const local = t - hookEnd;
-    const step = 0.92;
-    const stepIdx = Math.floor(local / step);
-    const stepT = local - stepIdx * step;
+  const activeIdx = findActiveLine(lines, t);
+  const preRoll = activeIdx < 0 && isPreRoll(lines, t);
+  const lineIdx = activeIdx >= 0 ? activeIdx : preRoll ? 0 : -1;
+  const line = lineIdx >= 0 ? lines[lineIdx] : null;
 
-    // login window behind text, kept aside so lyrics stay fully readable
+  if (t >= hookEnd && t < mainEnd) {
+    // login window behind the lyrics, kept aside so words stay fully readable
     const winStart = hookEnd + (mainEnd - hookEnd) * 0.42;
     const winEnd = hookEnd + (mainEnd - hookEnd) * 0.78;
     if (t >= winStart && t <= winEnd) {
@@ -1388,60 +1210,60 @@ function renderKodSherFast(p: CodeTemplateFrameParams): void {
         (1 - easeInOut(clamp((t - (winEnd - k * 0.9)) / (k * 0.9), 0, 1)));
       drawLoginWindow(ctx, w, h, t, clamp(a, 0, 0.95));
     }
+  }
 
-    if (stepIdx % 3 === 2) {
-      const line = lines[stepIdx % Math.max(1, lines.length)];
-      if (line) {
-        const text = getLineText(line);
-        const cells = applyTimings(buildCells(text), line, text);
-        const fs = Math.min(w * 0.078, minDim * 0.1) * fontScale;
-        ctx.save();
-        applyCamera(ctx, w, h, t, 0.7);
-        // readability plate
-        ctx.fillStyle = 'rgba(3,3,4,0.5)';
-        ctx.fillRect(w * 0.03, h * 0.36, w * 0.94, h * 0.2);
-        drawTimedBlock(ctx, {
-          cells,
-          time: Math.max(t, line.start),
-          activeToken: findActiveTokenIndex(line, t),
-          centerX: w / 2,
-          centerY: h * 0.46,
-          fontSize: fs,
-          maxWidth: w * 0.86,
-          accent,
-          secondary,
-          glow,
-          showCursor: true,
-        });
-        ctx.restore();
-      }
-    } else {
-      const word = words[(stepIdx * 7 + 3) % words.length];
-      drawBigWord(ctx, w, h, word, stepT, accent, secondary, fontScale, stepIdx % 2 === 1);
+  const baseFs = Math.min(w * 0.082, minDim * 0.105) * fontScale;
+
+  if (line) {
+    const text = getLineText(line);
+    const cells = preRoll
+      ? applyPreRollTimings(buildCells(text), t, line.start)
+      : applyTimings(buildCells(text), line, text);
+    const activeToken = preRoll ? -1 : findActiveTokenIndex(line, t);
+
+    // kinetic beat pulse during the fast section
+    let pulse = 0;
+    if (t >= hookEnd && t < mainEnd) {
+      const beat = 0.92;
+      pulse = 1 - ((t - hookEnd) % beat) / beat;
     }
 
-    if (glitchActive(t, lerp(2.4, 0.9, glitchI), 0.5)) {
+    ctx.save();
+    applyCamera(ctx, w, h, t, t >= hookEnd && t < mainEnd ? 1.2 : 0.8);
+    ctx.translate(w / 2, h * 0.45);
+    ctx.rotate(Math.sin(t * 2.1) * 0.018 * pulse);
+    ctx.scale(1 + 0.06 * pulse, 1 + 0.06 * pulse);
+    ctx.translate(-w / 2, -h * 0.45);
+    // readability plate behind lyrics
+    ctx.fillStyle = 'rgba(3,3,4,0.42)';
+    ctx.fillRect(w * 0.02, h * 0.29, w * 0.96, h * 0.32);
+    drawTimedBlock(ctx, {
+      cells,
+      time: t,
+      activeToken,
+      centerX: w / 2,
+      centerY: h * 0.45,
+      fontSize: baseFs,
+      maxWidth: w * 0.86,
+      accent,
+      secondary,
+      glow: glow * (1 + 0.5 * pulse),
+      showCursor: true,
+    });
+    ctx.restore();
+
+    if (t >= hookEnd && t < mainEnd && glitchActive(t, lerp(2.4, 0.9, glitchI), 0.5)) {
       drawGlitchBand(ctx, w, h, t, accent, secondary, 0.85);
     }
   } else {
-    // tail after tunnel (if any): last line scene
-    const lastLine = lines[lines.length - 1];
-    if (lastLine) {
-      const text = getLineText(lastLine);
-      const cells = applyTimings(buildCells(text), lastLine, text);
-      drawTimedBlock(ctx, {
-        cells,
-        time: 999999,
-        activeToken: -1,
-        centerX: w / 2,
-        centerY: h * 0.45,
-        fontSize: Math.min(w * 0.078, minDim * 0.1) * fontScale,
-        maxWidth: w * 0.86,
-        accent,
-        secondary,
-        glow,
-      });
-    }
+    // no lyrics yet: blinking cursor
+    ctx.save();
+    ctx.globalAlpha = Math.floor(t * 2.2) % 2 === 0 ? 0.9 : 0.15;
+    ctx.fillStyle = rgba(accent, 1);
+    ctx.shadowColor = rgba(accent, 1);
+    ctx.shadowBlur = glow;
+    ctx.fillRect(w / 2 - baseFs * 0.3, h * 0.45 - baseFs * 0.5, baseFs * 0.55, baseFs);
+    ctx.restore();
   }
 
   if (t > 0.4 && t < duration - 0.8 && glitchActive(t, lerp(3.6, 1.4, glitchI), 0.12)) {
@@ -1517,13 +1339,6 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
     ctx.fillStyle = dots[i];
     ctx.fill();
   }
-  ctx.font = `600 ${Math.round(barH * 0.4)}px ${MONO_FONT}`;
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fillText('lyrics.ts', -winW / 2 + barH * 4.4, -winH / 2 + barH * 0.52);
-  ctx.fillStyle = 'rgba(255,255,255,0.3)';
-  ctx.fillText('index.ts', -winW / 2 + barH * 9.4, -winH / 2 + barH * 0.52);
   ctx.fillStyle = rgba(accent, 0.9);
   ctx.fillRect(-winW / 2 + barH * 4.2, -winH / 2 + barH * 0.88, barH * 3.2, 2.2);
 
@@ -1555,16 +1370,6 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
     ctx.fillStyle = dots[i];
     ctx.fill();
   }
-  ctx.font = `600 ${Math.round(barH * 0.4)}px ${MONO_FONT}`;
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fillText('lyrics.ts', -winW / 2 + barH * 4.4, -winH / 2 + barH * 0.52);
-  ctx.fillStyle = 'rgba(255,255,255,0.3)';
-  ctx.fillText('index.ts', -winW / 2 + barH * 9.4, -winH / 2 + barH * 0.52);
-  ctx.fillStyle = rgba(accent, 0.9);
-  ctx.fillRect(-winW / 2 + barH * 4.2, -winH / 2 + barH * 0.88, barH * 3.2, 2.2);
-
   let rowY = -winH / 2 + padTop + fontSize;
   for (let i = floorIdx; i <= activeIdx && i < lines.length; i += 1) {
     const line = lines[i];
@@ -1628,14 +1433,6 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
 
   ctx.fillStyle = 'rgba(255,255,255,0.05)';
   ctx.fillRect(-winW / 2, winH / 2 - barH * 0.72, winW, barH * 0.72);
-  ctx.font = `500 ${Math.round(barH * 0.34)}px ${MONO_FONT}`;
-  ctx.fillStyle = rgba(accent, 0.85);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('main*', -winW / 2 + barH * 0.6, winH / 2 - barH * 0.36);
-  ctx.fillStyle = 'rgba(255,255,255,0.4)';
-  ctx.textAlign = 'right';
-  ctx.fillText('UTF-8 · TypeScript', winW / 2 - barH * 0.6, winH / 2 - barH * 0.36);
 
   ctx.restore();
 
@@ -1697,17 +1494,6 @@ function renderNeonTerminal(p: CodeTemplateFrameParams): void {
 
   ctx.save();
   applyCamera(ctx, w, h, t, 0.55);
-
-  ctx.font = `600 ${Math.round(fontSize * 0.55)}px ${MONO_FONT}`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = rgba(green, 0.8);
-  ctx.shadowColor = rgba(green, 0.7);
-  ctx.shadowBlur = glow * 0.4;
-  ctx.fillText('justvideo@studio:~$ ./lyrics --play', leftX, topY - fontSize * 0.9);
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  ctx.fillRect(leftX, topY - fontSize * 0.55, w * 0.82, 1.2);
 
   const visibleCount = 4;
   const startIdx = Math.max(0, activeIdx - (visibleCount - 1));
@@ -1831,21 +1617,6 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
   ctx.scale(zoom, zoom);
   ctx.translate(-w / 2, -h / 2);
 
-  // tiny file name bar on top
-  const fileName = (p.fileName || '2021-2025.js').replace(/[^\w.\-]/g, '_').slice(0, 40) || '2021-2025.js';
-  const hash = hashStr(fileName + (lines[0]?.rawText || '')).toString(16).slice(0, 4).padStart(4, '0');
-  const topFs = Math.max(11, w * 0.026);
-  ctx.save();
-  ctx.font = `500 ${Math.round(topFs)}px ${MONO_FONT}`;
-  ctx.fillStyle = 'rgba(210,210,220,0.5)';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.fillText(`${hash}...${fileName}`, w * 0.07, h * 0.055);
-  ctx.fillStyle = 'rgba(210,210,220,0.3)';
-  ctx.textAlign = 'right';
-  ctx.fillText(settings.codeLang === 'py' ? 'Python' : 'JavaScript', w * 0.93, h * 0.055);
-  ctx.restore();
-
   const trueRealIdx = findActiveLine(lines, t);
   const preRoll = trueRealIdx < 0 && isPreRoll(lines, t);
   const activeIdx = trueRealIdx >= 0 ? trueRealIdx : preRoll ? 0 : -1;
@@ -1912,6 +1683,7 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
     let warnDone = false;
     for (let i = 0; i < boxes.length && boxes[i].word.length >= 3; i += 1) {
       const b = boxes[i];
+      if (b.cellStart + b.word.length > box.visibleCount) continue;
       if (!errDone && hashStr(b.word + seed) % 4 === 0) {
         drawWavyUnderline(ctx, b.x, b.y + fontSize * 0.2, b.w, fontSize, '#ff3b4f', 0.85);
         errDone = true;
@@ -1920,22 +1692,6 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
         warnDone = true;
       }
     }
-  } else if (t < 2) {
-    // 0-2s: filename typing + blinking cursor
-    const typedChars = Math.floor(clamp(t / 1.2, 0, 1) * (`${hash}...${fileName}`.length));
-    ctx.save();
-    ctx.font = `500 ${Math.round(topFs)}px ${MONO_FONT}`;
-    ctx.fillStyle = 'rgba(210,210,220,0.5)';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    const prefix = `${hash}...${fileName}`.slice(0, typedChars);
-    ctx.fillText(prefix, w * 0.07, h * 0.055);
-    const cw = ctx.measureText('M').width;
-    if (Math.floor(t * 2.4) % 2 === 0) {
-      ctx.fillStyle = rgba(accent, 0.95);
-      ctx.fillRect(w * 0.07 + prefix.length * cw + 1, h * 0.055, Math.max(2, cw * 0.6), topFs * 1.2);
-    }
-    ctx.restore();
   }
 
   ctx.restore();
