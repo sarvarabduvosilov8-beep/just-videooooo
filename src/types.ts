@@ -100,8 +100,22 @@ export interface ExportQuality {
 export interface ServerStatus {
   groqConfigured: boolean;
   telegramConfigured: boolean;
+  blobConfigured?: boolean;
+  storageBackend?: 'vercel-blob' | 'local-file';
+  dailyLimit?: number;
+  adminConfigured?: boolean;
+  adminRequiresSetup?: boolean;
+  miniAppUrl?: string;
   maxUploadBytes: number;
   model: string;
+}
+
+export interface QuotaSnapshot {
+  today: string;
+  used: number;
+  limit: number;
+  remaining: number | null;
+  unlimited: boolean;
 }
 
 export interface TelegramUserInfo {
@@ -109,4 +123,61 @@ export interface TelegramUserInfo {
   first_name: string;
   last_name?: string;
   username?: string;
+}
+
+export interface AdminUserRow {
+  id: string;
+  kind: 'telegram' | 'web';
+  telegramId?: number;
+  name: string;
+  username?: string;
+  unlimited: boolean;
+  usedToday: number;
+  totalTranscriptions: number;
+  totalExports: number;
+  totalTelegramSends: number;
+  lastSeenAt: number;
+}
+
+export interface AdminEventRow {
+  id: string;
+  type: 'transcribe' | 'export' | 'telegram_send' | 'limit_hit' | 'bot_start';
+  userId: string;
+  userName: string;
+  detail?: string;
+  theme?: string;
+  aspectRatio?: string;
+  at: number;
+}
+
+export interface AdminStatsPayload {
+  storageBackend: 'vercel-blob' | 'local-file';
+  today: string;
+  settings: {dailyLimit: number};
+  totals: {
+    users: number;
+    activeToday: number;
+    transcriptions: number;
+    exports: number;
+    telegramSends: number;
+    limitHits: number;
+    themes: Record<string, number>;
+    aspectRatios: Record<string, number>;
+  };
+  chart: Array<{
+    day: string;
+    fullDate: string;
+    transcriptions: number;
+    exports: number;
+    telegramSends: number;
+    activeUsers: number;
+  }>;
+  users: AdminUserRow[];
+  events: AdminEventRow[];
+  webhookInfo: {
+    url: string;
+    pendingUpdateCount: number;
+    lastErrorMessage?: string;
+  } | null;
+  miniAppUrl: string;
 }

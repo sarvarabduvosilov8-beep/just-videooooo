@@ -9,13 +9,14 @@ import {
   Upload,
   Wand2,
 } from 'lucide-react';
-import type {ProjectData, ServerStatus, TranscriptionLang} from '../types';
+import type {ProjectData, QuotaSnapshot, ServerStatus, TranscriptionLang} from '../types';
 import {formatTimeShort} from '../utils/formatter';
 
 interface LeftSidebarProps {
   projects: ProjectData[];
   activeProject: ProjectData;
   serverStatus: ServerStatus | null;
+  quota: QuotaSnapshot | null;
   isTranscribing: boolean;
   transcribeStage: string;
   transcribeError: string | null;
@@ -43,6 +44,7 @@ export function LeftSidebar({
   projects,
   activeProject,
   serverStatus,
+  quota,
   isTranscribing,
   transcribeStage,
   transcribeError,
@@ -165,6 +167,15 @@ export function LeftSidebar({
             </>
           )}
         </button>
+
+        {quota && (
+          <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#A2A2B4] tabular-nums">
+            <span>Kunlik limit</span>
+            <span className={quota.unlimited ? 'font-medium text-emerald-400' : quota.remaining === 0 ? 'font-medium text-[#FF5A6D]' : 'text-[#F5F5FA]'}>
+              {quota.unlimited ? 'Cheksiz (Admin)' : `${quota.used} / ${quota.limit}`}
+            </span>
+          </div>
+        )}
 
         {serverStatus && !serverStatus.groqConfigured && (
           <p className="mt-2.5 text-[11px] leading-relaxed text-[#E9C46A]/95">

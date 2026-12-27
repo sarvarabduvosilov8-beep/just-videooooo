@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {Download, X} from 'lucide-react';
+import {Download, ShieldCheck, X} from 'lucide-react';
+import {AdminPanelModal} from './components/AdminPanelModal';
 import {CanvasStage} from './components/CanvasStage';
 import {ExportModal} from './components/ExportModal';
 import {LeftSidebar} from './components/LeftSidebar';
@@ -9,6 +10,7 @@ import {TimelineEditor} from './components/TimelineEditor';
 import type {
   LineKind,
   ProjectData,
+  QuotaSnapshot,
   ServerStatus,
   TelegramUserInfo,
   TokenRole,
@@ -16,6 +18,7 @@ import type {
   TranscriptionResult,
   VisualSettings,
 } from './types';
+import {getOrCreateClientId} from './utils/clientId';
 import {createDemoProject, DEMO_MEDIA_URL} from './utils/demoData';
 import {
   applySmartPattern,
@@ -103,6 +106,9 @@ export default function App() {
   const [exportOpen, setExportOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
 
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -123,7 +129,7 @@ export default function App() {
     persistActiveProjectId(activeProject.id);
   }, [activeProject.id]);
 
-  // Fetch server Groq + Telegram availability
+  // Fetch server Groq + Telegram + Blob availability
   useEffect(() => {
     fetch('/api/status')
       .then((res) => (res.ok ? res.json() : null))
@@ -132,6 +138,22 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
+
+  const refreshQuota = useCallback(() => {
+    const headers: Record<string, string> = {'x-client-id': getOrCreateClientId()};
+    if (tgState.initData) headers['x-telegram-init-data'] = tgState.initData;
+    if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+    fetch('/api/usage', {headers})
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: QuotaSnapshot | null) => {
+        if (d) setQuota(d);
+      })
+      .catch(() => {});
+  }, [tgState.initData, adminToken]);
+
+  useEffect(() => {
+    refreshQuota();
+  }, [refreshQuota]);
 
   // Load media URL for active project
   useEffect(() => {
@@ -430,13 +452,23 @@ export default function App() {
       const formData = new FormData();
       formData.append('file', blob, filename);
       formData.append('language', activeProject.language);
+      if (tgState.initData) formData.append('initData', tgState.initData);
+
+      const reqHeaders: Record<string, string> = {'x-client-id': getOrCreateClientId()};
+      if (tgState.initData) reqHeaders['x-telegram-init-data'] = tgState.initData;
+      if (adminToken) reqHeaders.Authorization = `Bearer ${adminToken}`;
 
       const response = await fetch('/api/transcribe', {
         method: 'POST',
+        headers: reqHeaders,
         body: formData,
       });
 
-      const payload = (await response.json()) as TranscriptionResult & {error?: string};
+      const payload = (await response.json()) as TranscriptionResult & {
+        error?: string;
+        quota?: QuotaSnapshot;
+      };
+      if (payload.quota) setQuota(payload.quota);
       if (!response.ok) {
         throw new Error(payload.error || 'Transkripsiya xatoligi yuz berdi.');
       }
@@ -665,6 +697,13 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setAdminOpen(true)}
+            className="whitespace-nowrap shrink-0 transition-colors hover:text-white"
+          >
+            Admin
+          </button>
+          <button
+            type="button"
             onClick={() => setGuideOpen(true)}
             className="whitespace-nowrap shrink-0 transition-colors hover:text-white"
           >
@@ -672,18 +711,29 @@ export default function App() {
           </button>
         </nav>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (isPlaying) handleTogglePlay();
-            triggerHaptic('medium');
-            setExportOpen(true);
-          }}
-          className="glass-btn-primary flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold"
-        >
-          <Download className="h-3.5 w-3.5" />
-          <span>Videoni yuklab olish</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            aria-label="Admin panel"
+            onClick={() => setAdminOpen(true)}
+            className="glass-btn flex h-8 w-8 items-center justify-center rounded-lg md:hidden"
+          >
+            <ShieldCheck className="h-4 w-4 text-[#FF5A6D]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (isPlaying) handleTogglePlay();
+              triggerHaptic('medium');
+              setExportOpen(true);
+            }}
+            className="glass-btn-primary flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Videoni yuklab olish</span>
+            <span className="sm:hidden">Eksport</span>
+          </button>
+        </div>
       </header>
 
       {/* Floating Liquid Glass Studio Workspace */}
@@ -692,6 +742,7 @@ export default function App() {
           projects={projects}
           activeProject={activeProject}
           serverStatus={serverStatus}
+          quota={quota}
           isTranscribing={isTranscribing}
           transcribeStage={transcribeStage}
           transcribeError={transcribeError}
@@ -760,7 +811,24 @@ export default function App() {
         telegramInitData={tgState.initData}
         isTelegramMiniApp={tgState.isMiniApp}
         serverStatus={serverStatus}
+        adminToken={adminToken}
+        quota={quota}
+        onQuotaUpdated={setQuota}
         onClose={() => setExportOpen(false)}
+      />
+
+      <AdminPanelModal
+        open={adminOpen}
+        adminToken={adminToken}
+        telegramInitData={tgState.initData}
+        onAuthenticated={(token) => {
+          setAdminToken(token);
+        }}
+        onLogout={() => {
+          setAdminToken(null);
+        }}
+        onSettingsChanged={refreshQuota}
+        onClose={() => setAdminOpen(false)}
       />
 
       <ManualLyricsModal
@@ -774,7 +842,7 @@ export default function App() {
           <div className="glass-modal w-full max-w-lg rounded-2xl">
             <div className="flex items-center justify-between border-b border-white/12 px-5 py-4">
               <h2 className="text-base font-semibold text-[#F5F5FA]">
-                Qo&apos;llanma va Telegram Bot ulash
+                Telegram Mini App va Vercel sozlash
               </h2>
               <button
                 type="button"
@@ -785,18 +853,24 @@ export default function App() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3.5 p-5 text-xs leading-relaxed text-[#D8D8E4]">
+            <div className="space-y-3 p-5 text-xs leading-relaxed text-[#D8D8E4]">
               <p>
-                <strong className="text-white">1. Audio va fon rasmi:</strong> Chap panelda audio/video yuklang. O&apos;ng paneldagi <strong className="text-white">Fon</strong> bo&apos;limidan video orqasiga rasm qo&apos;shib, blur va qoraytirishni sozlang.
+                <strong className="text-white">1. Vercel Environment Variables:</strong> Vercel loyihangizga{' '}
+                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">GROQ_API_KEY</code>,{' '}
+                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">TELEGRAM_BOT_TOKEN</code>,{' '}
+                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">TELEGRAM_MINI_APP_URL</code>,{' '}
+                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">TELEGRAM_ADMIN_ID</code> va{' '}
+                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">ADMIN_PASSWORD</code> kiriting.
               </p>
               <p>
-                <strong className="text-white">2. Groq Whisper:</strong> Server muhit o&apos;zgaruvchilariga <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px]">GROQ_API_KEY</code> qo&apos;shsangiz, audiodan avtomatik so&apos;zma-so&apos;z subtitr yaratiladi.
+                <strong className="text-white">2. Vercel Blob ulash:</strong> Vercel Dashboard → <strong>Storage → Create Database → Blob</strong> tanlang. Vercel avtomatik{' '}
+                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">BLOB_READ_WRITE_TOKEN</code> qo&apos;shadi.
               </p>
               <p>
-                <strong className="text-white">3. Telegram Mini App va Bot:</strong> <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px]">@BotFather</code> da bot yarating va serverga <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px]">TELEGRAM_BOT_TOKEN</code> hamda <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px]">TELEGRAM_MINI_APP_URL</code> kiriting. Mini App ichida <strong className="text-white">Telegram bot chatimga yuborish</strong> tugmasi tayyor videoni to&apos;g&apos;ridan-to&apos;g&apos;ri chatga tashlab beradi.
+                <strong className="text-white">3. Bot Webhook (1 bosish):</strong> Yuqoridagi <strong>Admin → Bot va Limit</strong> bo&apos;limiga kirib, Vercel HTTPS manzilingizni yozing va <strong>Webhookni ulash</strong> tugmasini bosing. Shunda bot ko&apos;k/yashil tugmali panel bilan ishga tushadi!
               </p>
               <p>
-                <strong className="text-white">4. Vercelga joylash:</strong> Loyihani GitHub&apos;ga yuboring va Vercel&apos;da import qiling (<code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px]">vercel.json</code> tayyor).
+                <strong className="text-white">4. @BotFather Mini App:</strong> <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">/mybots</code> → botingiz → <strong>Bot Settings → Menu Button → Configure menu button</strong> → Vercel HTTPS manzilingizni kiriting.
               </p>
             </div>
           </div>

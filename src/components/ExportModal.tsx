@@ -1,7 +1,8 @@
 import {useEffect, useRef, useState} from 'react';
 import {CheckCircle2, Download, FileCode, FileText, Loader2, Send, Video, X} from 'lucide-react';
-import type {ExportQuality, ProjectData, ServerStatus} from '../types';
+import type {ExportQuality, ProjectData, QuotaSnapshot, ServerStatus} from '../types';
 import {createCameraState, getCanvasDimensions, renderKineticFrame} from '../utils/canvasRenderer';
+import {getOrCreateClientId} from '../utils/clientId';
 import {exportLinesToSrt, exportLinesToVtt, formatTimeShort} from '../utils/formatter';
 import {triggerHaptic} from '../utils/telegram';
 
@@ -13,6 +14,9 @@ interface ExportModalProps {
   telegramInitData: string;
   isTelegramMiniApp: boolean;
   serverStatus: ServerStatus | null;
+  adminToken: string | null;
+  quota: QuotaSnapshot | null;
+  onQuotaUpdated: (quota: QuotaSnapshot) => void;
   onClose: () => void;
 }
 
@@ -51,6 +55,9 @@ export function ExportModal({
   telegramInitData,
   isTelegramMiniApp,
   serverStatus,
+  adminToken,
+  quota,
+  onQuotaUpdated,
   onClose,
 }: ExportModalProps) {
   const [quality, setQuality] = useState<ExportQuality>({
@@ -289,7 +296,37 @@ export function ExportModal({
     }
   };
 
+  const buildAuthHeaders = (): Record<string, string> => {
+    const h: Record<string, string> = {'x-client-id': getOrCreateClientId()};
+    if (telegramInitData) h['x-telegram-init-data'] = telegramInitData;
+    if (adminToken) h.Authorization = `Bearer ${adminToken}`;
+    return h;
+  };
+
   const handleStartVideoExport = async () => {
+    setErrorMsg(null);
+    // Check & consume daily quota on server before recording
+    try {
+      const qRes = await fetch('/api/usage/track', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', ...buildAuthHeaders()},
+        body: JSON.stringify({
+          theme: project.settings.theme,
+          aspectRatio: project.settings.aspectRatio,
+          initData: telegramInitData,
+        }),
+      });
+      const qData = (await qRes.json()) as {quota?: QuotaSnapshot; error?: string};
+      if (qData.quota) onQuotaUpdated(qData.quota);
+      if (qRes.status === 429) {
+        setErrorMsg(qData.error || 'Bugungi limitingiz tugadi.');
+        triggerHaptic('error');
+        return;
+      }
+    } catch {
+      // Allow offline download if server unreachable
+    }
+
     const result = await recordVideoBlob();
     if (result) {
       triggerDownload(result.blob, result.fileName);
@@ -300,6 +337,7 @@ export function ExportModal({
 
   const handleSendToTelegram = async () => {
     setErrorMsg(null);
+    const alreadyExportedBlob = Boolean(completedBlob);
     let targetBlob = completedBlob;
     let targetName = completedName || `${baseName}.webm`;
 
@@ -316,18 +354,21 @@ export function ExportModal({
       const form = new FormData();
       form.append('video', targetBlob, targetName);
       form.append('initData', telegramInitData);
+      form.append('countQuota', alreadyExportedBlob ? 'false' : 'true');
       form.append('caption', `🎬 ${project.name} · KodLyric Studio (${project.settings.aspectRatio})`);
 
       const res = await fetch('/api/telegram/send-video', {
         method: 'POST',
+        headers: buildAuthHeaders(),
         body: form,
       });
-      const json = (await res.json()) as {ok?: boolean; error?: string};
+      const json = (await res.json()) as {ok?: boolean; error?: string; quota?: QuotaSnapshot};
+      if (json.quota) onQuotaUpdated(json.quota);
       if (!res.ok || !json.ok) {
         throw new Error(json.error || 'Telegram botga yuborishda xatolik yuz berdi.');
       }
       setTgSentOk(true);
-      setStatusMsg("Tayyor! Video Telegram chatga yuborildi.");
+      setStatusMsg('Tayyor! Video Telegram chatga yuborildi.');
       triggerHaptic('success');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Telegram yuborish xatoligi.';
@@ -346,6 +387,14 @@ export function ExportModal({
             <h2 className="text-base font-semibold text-[#F5F5FA]">Videoni eksport qilish</h2>
             <p className="mt-0.5 text-xs text-[#A2A2B4] tabular-nums">
               {project.settings.aspectRatio} · {dims.width}×{dims.height} · {formatTimeShort(computedDuration)}
+              {quota && (
+                <>
+                  <span className="mx-1.5 text-white/25">·</span>
+                  <span className={quota.unlimited ? 'text-emerald-400' : ''}>
+                    {quota.unlimited ? 'Cheksiz (Admin)' : `Limit: ${quota.used}/${quota.limit}`}
+                  </span>
+                </>
+              )}
             </p>
           </div>
           <button
