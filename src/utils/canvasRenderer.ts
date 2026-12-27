@@ -399,11 +399,13 @@ export interface RenderFrameParams {
   camera: CameraState;
   snapCamera?: boolean;
   bgImage?: HTMLImageElement | null;
+  bgVideo?: HTMLVideoElement | null;
   logoImage?: HTMLImageElement | null;
+  gallery?: HTMLImageElement[] | null;
 }
 
 export function renderKineticFrame(params: RenderFrameParams): void {
-  const {ctx, width, height, time, dt, fileName, lines, settings, camera, snapCamera, bgImage, logoImage} = params;
+  const {ctx, width, height, time, dt, fileName, lines, settings, camera, snapCamera, bgImage, bgVideo, logoImage, gallery} = params;
   if (isCodeTemplateTheme(settings.theme)) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -417,9 +419,13 @@ export function renderKineticFrame(params: RenderFrameParams): void {
       time,
       dt,
       duration: params.duration,
+      fileName,
       lines,
       settings,
       logoImage,
+      bgImage,
+      bgVideo,
+      gallery,
     });
     ctx.restore();
     return;

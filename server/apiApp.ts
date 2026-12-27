@@ -270,6 +270,7 @@ export function attachApiRoutes(app: express.Express): void {
         fontSize: store.settings.templateFontSize,
         grain: store.settings.templateGrain,
         glitch: store.settings.templateGlitch,
+        bgDarkness: store.settings.templateBgDarkness,
       },
     });
   });
@@ -308,6 +309,40 @@ export function attachApiRoutes(app: express.Express): void {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Blob upload token xatoligi.';
       res.status(400).json({error: msg});
+    }
+  });
+
+  // Pollinations AI image proxy (used by Kod-She'r for background images)
+  app.get('/api/image', async (req, res) => {
+    try {
+      const prompt = String(req.query.prompt || '').trim().slice(0, 420);
+      if (!prompt) {
+        res.status(400).json({error: 'prompt kerak.'});
+        return;
+      }
+      const seed = String(req.query.seed || '').replace(/[^0-9]/g, '').slice(0, 9) || '1';
+      const w = Math.min(1024, Math.max(256, Number(req.query.w) || 768));
+      const h = Math.min(1792, Math.max(256, Number(req.query.h) || 1344));
+      const target = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&seed=${seed}&nologo=true&enhance=false&model=flux`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 55000);
+      let upstream: Response;
+      try {
+        upstream = await fetch(target, {signal: controller.signal, headers: {Accept: 'image/*'}});
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!upstream.ok) {
+        res.status(502).json({error: `Rasm xizmati xatosi (HTTP ${upstream.status}).`});
+        return;
+      }
+      const arr = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(arr);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Rasm yaratishda xatolik.';
+      res.status(502).json({error: `Pollinations: ${msg}`});
     }
   });
 
@@ -980,6 +1015,10 @@ export function attachApiRoutes(app: express.Express): void {
     const tplGlitch = Number(req.body?.templateGlitch);
     if (Number.isFinite(tplGlitch) && tplGlitch >= 0 && tplGlitch <= 1) {
       store.settings.templateGlitch = Number(tplGlitch.toFixed(2));
+    }
+    const tplBg = Number(req.body?.templateBgDarkness);
+    if (Number.isFinite(tplBg) && tplBg >= 0.3 && tplBg <= 0.9) {
+      store.settings.templateBgDarkness = Number(tplBg.toFixed(2));
     }
     await saveStore(store);
     res.json({ok: true, settings: store.settings});

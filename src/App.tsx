@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {Check, Play, RotateCcw, ShieldCheck, Upload, Video, Wand2} from 'lucide-react';
+import {Image as ImageIcon} from 'lucide-react';
 import {GlassButton} from '@/components/liquid-glass/glass-button';
 import {GlassTabs} from '@/components/liquid-glass/glass-tabs';
 import {RangeSlider} from '@/components/liquid-glass/controls/RangeSlider';
@@ -33,6 +34,7 @@ import {
 import {readJsonSafe} from './utils/safeFetch';
 import {
   deleteAudioBlob,
+  deleteBgImageBlob,
   deleteLogoBlob,
   loadActiveProjectId,
   loadAudioBlob,
@@ -42,12 +44,14 @@ import {
   persistActiveProjectId,
   persistProjects,
   saveAudioBlob,
+  saveBgImageBlob,
   saveLogoBlob,
 } from './utils/storage';
 import {initTelegramMiniApp, triggerHaptic} from './utils/telegram';
 
 const TEMPLATES: Array<{id: ThemeMode; name: string; desc: string}> = [
   {id: 'kod-sher', name: "Kod-She'r", desc: 'Qora fon · ulkan kod satrlar · glitch'},
+  {id: 'real-code', name: 'Real Code', desc: 'VS Code uslubida haqiqiy kod: () ; . {} //'},
   {id: 'editor', name: 'Editor', desc: '3D suzuvchi kod muharriri oynasi'},
   {id: 'neon-terminal', name: 'Neon Terminal', desc: 'CRT terminal · yashil kod buyruqlari'},
   {id: 'js-code', name: 'JS kod', desc: 'Dot-chained JS va me kursor'},
@@ -121,6 +125,7 @@ export default function App() {
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [bgImageElement, setBgImageElement] = useState<HTMLImageElement | null>(null);
+  const [bgVideoElement, setBgVideoElement] = useState<HTMLVideoElement | null>(null);
   const [logoImage, setLogoImage] = useState<HTMLImageElement | null>(null);
 
   const [tgState, setTgState] = useState<{isMiniApp: boolean; initData: string}>({
@@ -151,6 +156,8 @@ export default function App() {
   const lastRafRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const bgInputRef = useRef<HTMLInputElement | null>(null);
+  const bgUrlRef = useRef<string | null>(null);
   const defaultsAppliedRef = useRef(false);
 
   useEffect(() => {
@@ -186,7 +193,8 @@ export default function App() {
         const isUntouched =
           p.settings.fontSize === DEFAULT_SETTINGS.fontSize &&
           p.settings.grainIntensity === DEFAULT_SETTINGS.grainIntensity &&
-          p.settings.glitchIntensity === DEFAULT_SETTINGS.glitchIntensity;
+          p.settings.glitchIntensity === DEFAULT_SETTINGS.glitchIntensity &&
+          p.settings.bgDarkness === DEFAULT_SETTINGS.bgDarkness;
         if (!isUntouched) return p;
         return {
           ...p,
@@ -195,6 +203,7 @@ export default function App() {
             fontSize: t.fontSize,
             grainIntensity: t.grain,
             glitchIntensity: t.glitch,
+            bgDarkness: typeof t.bgDarkness === 'number' ? t.bgDarkness : p.settings.bgDarkness,
           },
         };
       })
@@ -260,20 +269,39 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject.id, activeProject.audioSourceType]);
 
-  // Load legacy background image for active project
+  // Load background photo/video for active project
   useEffect(() => {
     let cancelled = false;
     setBgImageElement(null);
+    setBgVideoElement(null);
+    if (bgUrlRef.current) {
+      URL.revokeObjectURL(bgUrlRef.current);
+      bgUrlRef.current = null;
+    }
     if (activeProject.bgImageSourceType === 'indexeddb') {
       loadBgImageBlob(activeProject.id).then((blob) => {
         if (cancelled || !blob) return;
         const url = URL.createObjectURL(blob);
-        const img = new Image();
-        img.onload = () => {
-          if (!cancelled) setBgImageElement(img);
-          URL.revokeObjectURL(url);
-        };
-        img.src = url;
+        bgUrlRef.current = url;
+        if (blob.type.startsWith('video/')) {
+          const v = document.createElement('video');
+          v.src = url;
+          v.muted = true;
+          v.loop = true;
+          v.playsInline = true;
+          v.onloadeddata = () => {
+            if (cancelled) return;
+            setBgVideoElement(v);
+            v.play().catch(() => {});
+          };
+          v.load();
+        } else {
+          const img = new Image();
+          img.onload = () => {
+            if (!cancelled) setBgImageElement(img);
+          };
+          img.src = url;
+        }
       });
     }
     return () => {
@@ -476,6 +504,39 @@ export default function App() {
     }));
   };
 
+  const handleUploadBgFile = async (file: File) => {
+    if (!file) return;
+    const isVideo = file.type.startsWith('video/');
+    const isImage = file.type.startsWith('image/');
+    if (!isImage && !isVideo) return;
+    if (file.size > 25 * 1024 * 1024) {
+      setTranscribeError('Fon fayli 25 MB dan oshmasligi kerak.');
+      return;
+    }
+    await saveBgImageBlob(activeProject.id, file);
+    updateActiveProject((prev) => ({
+      ...prev,
+      bgImageSourceType: 'indexeddb',
+      bgImageName: file.name,
+    }));
+    triggerHaptic('light');
+  };
+
+  const handleRemoveBg = async () => {
+    await deleteBgImageBlob(activeProject.id);
+    if (bgUrlRef.current) {
+      URL.revokeObjectURL(bgUrlRef.current);
+      bgUrlRef.current = null;
+    }
+    setBgImageElement(null);
+    setBgVideoElement(null);
+    updateActiveProject((prev) => ({
+      ...prev,
+      bgImageSourceType: 'none',
+      bgImageName: undefined,
+    }));
+  };
+
   const handleTranscribe = async () => {
     if (activeProject.audioSourceType === 'none') return;
     setTranscribeError(null);
@@ -652,16 +713,28 @@ export default function App() {
   const handleTemplateChange = (theme: ThemeMode) => {
     updateActiveProject((prev) => {
       const nextMode = prev.settings.templateMode || 'slow';
-      const nextDuration =
-        prev.audioSourceType === 'none' && theme === 'kod-sher'
+      const isNoAudio = prev.audioSourceType === 'none';
+      const nextDuration = isNoAudio
+        ? theme === 'kod-sher'
           ? nextMode === 'fast'
             ? 33
             : 45
-          : prev.duration;
+          : theme === 'real-code'
+            ? 15
+            : prev.duration
+        : prev.duration;
+      const nextSettings = {...prev.settings, theme};
+      const usingAppDefaults =
+        prev.settings.accentColor.toLowerCase() === DEFAULT_SETTINGS.accentColor.toLowerCase() &&
+        prev.settings.argColor.toLowerCase() === DEFAULT_SETTINGS.argColor.toLowerCase();
+      if (usingAppDefaults && (theme === 'real-code' || theme === 'kod-sher')) {
+        nextSettings.accentColor = '#ff2b3d';
+        nextSettings.argColor = theme === 'real-code' ? '#ffd33d' : '#ffb84d';
+      }
       return {
         ...prev,
         duration: nextDuration,
-        settings: {...prev.settings, theme},
+        settings: nextSettings,
         lines:
           nextDuration !== prev.duration ? buildLinesFromPlainText(lyricsText, nextDuration) : prev.lines,
       };
@@ -685,6 +758,7 @@ export default function App() {
 
   const hasAudio = activeProject.audioSourceType !== 'none';
   const isKodSher = settings.theme === 'kod-sher';
+  const isRealCode = settings.theme === 'real-code';
   const modeOptions: Array<{value: TemplateMode; label: string}> = [
     {value: 'slow', label: 'Sekin · 45s'},
     {value: 'fast', label: 'Tez · 33s'},
@@ -744,6 +818,7 @@ export default function App() {
             getLiveTime={getLiveTime}
             seekVersion={seekVersion}
             bgImageElement={bgImageElement}
+            bgVideoElement={bgVideoElement}
             logoImage={logoImage}
           />
           <div className="flex items-center justify-center gap-3">
@@ -995,6 +1070,51 @@ export default function App() {
             </div>
           )}
 
+          {isKodSher && (
+            <div className="mt-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2">
+              <Switch
+                checked={settings.useAiImages}
+                onChange={(v) => handleUpdateSettings({useAiImages: v})}
+                label="AI fon rasmlari (Pollinations)"
+                description="Video yaratilganda 4 ta rasm yaratiladi va saqlanib qoladi"
+                size="md"
+                color="#ff2b3d"
+              />
+            </div>
+          )}
+
+          {isRealCode && (
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={activeProject.fileName}
+                onChange={(e) =>
+                  updateActiveProject((prev) => ({
+                    ...prev,
+                    fileName: e.target.value.replace(/[^\w.\-]/g, '_').slice(0, 40),
+                  }))
+                }
+                placeholder="2021-2025.js"
+                className="glass-input w-full rounded-lg px-3 py-2 font-mono text-[11px]"
+              />
+              <select
+                value={settings.codeLang}
+                onChange={(e) => handleUpdateSettings({codeLang: e.target.value as 'js' | 'py'})}
+                className="glass-input w-full rounded-lg px-2 py-2 text-[11px]"
+              >
+                <option value="js" className="bg-[#121218] text-white">
+                  JavaScript (.js)
+                </option>
+                <option value="py" className="bg-[#121218] text-white">
+                  Python (.py)
+                </option>
+              </select>
+              <p className="col-span-2 text-[10px] leading-relaxed text-[#A2A2B4]">
+                Kod belgilari () ; . {'{}'} // aynan saqlanadi — she&apos;riy kodni shundayligicha yozing.
+              </p>
+            </div>
+          )}
+
           <div className="mt-3 grid grid-cols-2 gap-2">
             <label className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px] text-[#D8D8E4]">
               Asosiy rang
@@ -1081,11 +1201,55 @@ export default function App() {
             )}
           </div>
 
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              ref={bgInputRef}
+              type="file"
+              accept="image/*,video/mp4,video/webm,video/quicktime"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleUploadBgFile(f);
+                e.target.value = '';
+              }}
+            />
+            <GlassButton
+              size="md"
+              material="tinted"
+              className="bg-white/12 text-white"
+              icon={<ImageIcon className="h-4 w-4" />}
+              onClick={() => bgInputRef.current?.click()}
+            >
+              {activeProject.bgImageName ? 'Fonni almashtirish' : 'Fon rasm / video'}
+            </GlassButton>
+            {activeProject.bgImageName && (
+              <button
+                type="button"
+                onClick={handleRemoveBg}
+                className="text-[11px] text-[#A2A2B4] hover:text-[#FF5A6D]"
+              >
+                Olib tashlash
+              </button>
+            )}
+            {activeProject.bgImageName && (
+              <span className="w-full truncate text-[10px] text-[#A2A2B4]">{activeProject.bgImageName}</span>
+            )}
+          </div>
+
           <details className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3">
             <summary className="cursor-pointer text-[11px] font-semibold text-[#C9C9D4]">
               Qo&apos;shimcha sozlamalar
             </summary>
             <div className="mt-3 space-y-3">
+              <RangeSlider
+                value={settings.bgDarkness}
+                onChange={(v) => handleUpdateSettings({bgDarkness: Number(v.toFixed(2))})}
+                min={0.3}
+                max={0.88}
+                step={0.02}
+                label="Fon qorong'iligi"
+                size="sm"
+              />
               <RangeSlider
                 value={settings.fontSize}
                 onChange={(v) => handleUpdateSettings({fontSize: Math.round(v)})}
@@ -1167,6 +1331,7 @@ export default function App() {
         project={activeProject}
         audioUrl={audioUrl}
         bgImageElement={bgImageElement}
+        bgVideoElement={bgVideoElement}
         logoImage={logoImage}
         telegramInitData={tgState.initData}
         isTelegramMiniApp={tgState.isMiniApp}

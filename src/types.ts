@@ -1,4 +1,11 @@
-export type ThemeMode = 'js-code' | 'visual-code' | 'terminal' | 'kod-sher' | 'editor' | 'neon-terminal';
+export type ThemeMode =
+  | 'js-code'
+  | 'visual-code'
+  | 'terminal'
+  | 'kod-sher'
+  | 'editor'
+  | 'neon-terminal'
+  | 'real-code';
 
 export type TemplateMode = 'slow' | 'fast';
 
@@ -61,6 +68,12 @@ export interface VisualSettings {
   tagline: string;
   handle: string;
   songLine: string;
+  /** Darkness of background photo/video behind code templates (0.35 - 0.85) */
+  bgDarkness: number;
+  /** Generate 3-4 AI background images with Pollinations for Kod-She'r */
+  useAiImages: boolean;
+  /** Language for the Real Code template */
+  codeLang: 'js' | 'py';
 }
 
 export interface ProjectData {
@@ -128,6 +141,7 @@ export interface ServerStatus {
     fontSize: number;
     grain: number;
     glitch: number;
+    bgDarkness?: number;
   };
 }
 
@@ -180,6 +194,7 @@ export interface AdminStatsPayload {
     templateFontSize?: number;
     templateGrain?: number;
     templateGlitch?: number;
+    templateBgDarkness?: number;
   };
   totals: {
     users: number;

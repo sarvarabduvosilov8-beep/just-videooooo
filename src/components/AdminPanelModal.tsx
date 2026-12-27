@@ -79,6 +79,7 @@ export function AdminPanelModal({
   const [tplFontInput, setTplFontInput] = useState('44');
   const [tplGrainInput, setTplGrainInput] = useState('0.2');
   const [tplGlitchInput, setTplGlitchInput] = useState('0.55');
+  const [tplBgInput, setTplBgInput] = useState('0.6');
   const [webhookBaseUrl, setWebhookBaseUrl] = useState('');
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
@@ -110,6 +111,9 @@ export function AdminPanelModal({
         }
         if (typeof data.settings.templateGlitch === 'number') {
           setTplGlitchInput(String(data.settings.templateGlitch));
+        }
+        if (typeof data.settings.templateBgDarkness === 'number') {
+          setTplBgInput(String(data.settings.templateBgDarkness));
         }
         if (!webhookBaseUrl) {
           setWebhookBaseUrl(data.miniAppUrl || window.location.origin);
@@ -284,9 +288,11 @@ export function AdminPanelModal({
       const fontSize = Math.max(20, Math.min(120, Math.round(Number(tplFontInput) || 44)));
       const grain = Math.max(0, Math.min(1, Number(tplGrainInput) || 0));
       const glitch = Math.max(0, Math.min(1, Number(tplGlitchInput) || 0));
+      const bgDarkness = Math.max(0.3, Math.min(0.88, Number(tplBgInput) || 0.6));
       setTplFontInput(String(fontSize));
       setTplGrainInput(String(grain));
       setTplGlitchInput(String(glitch));
+      setTplBgInput(String(bgDarkness));
       const res = await fetch('/api/admin/settings', {
         method: 'PATCH',
         headers: {
@@ -297,6 +303,7 @@ export function AdminPanelModal({
           templateFontSize: fontSize,
           templateGrain: grain,
           templateGlitch: glitch,
+          templateBgDarkness: bgDarkness,
         }),
       });
       const parsed = await readJsonSafe<{error?: string}>(res);
@@ -1043,7 +1050,7 @@ export function AdminPanelModal({
                             <p className="mt-1 text-[11px] text-[#A2A2B4]">
                               Yangi loyihalar uchun standart shrift o&apos;lchami, grain va glitch kuchi.
                             </p>
-                            <div className="mt-3 grid grid-cols-3 gap-2">
+                            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
                               <label className="block text-[10px] text-[#A2A2B4]">
                                 Shrift ({'\u0020'}
                                 <input
@@ -1077,6 +1084,18 @@ export function AdminPanelModal({
                                   step={0.05}
                                   value={tplGlitchInput}
                                   onChange={(e) => setTplGlitchInput(e.target.value)}
+                                  className="glass-input mt-1 w-full rounded-lg px-2 py-2 font-mono text-xs tabular-nums"
+                                />
+                              </label>
+                              <label className="block text-[10px] text-[#A2A2B4]">
+                                Fon qorong&apos;iligi
+                                <input
+                                  type="number"
+                                  min={0.3}
+                                  max={0.88}
+                                  step={0.02}
+                                  value={tplBgInput}
+                                  onChange={(e) => setTplBgInput(e.target.value)}
                                   className="glass-input mt-1 w-full rounded-lg px-2 py-2 font-mono text-xs tabular-nums"
                                 />
                               </label>

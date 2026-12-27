@@ -11,6 +11,7 @@ interface CanvasStageProps {
   getLiveTime: () => number;
   seekVersion: number;
   bgImageElement: HTMLImageElement | null;
+  bgVideoElement?: HTMLVideoElement | null;
   logoImage: HTMLImageElement | null;
 }
 
@@ -21,6 +22,7 @@ const THEME_LABELS: Record<string, string> = {
   'kod-sher': "Kod-She'r",
   editor: 'Editor',
   'neon-terminal': 'Neon Terminal',
+  'real-code': 'Real Code',
 };
 
 export function CanvasStage({
@@ -31,6 +33,7 @@ export function CanvasStage({
   getLiveTime,
   seekVersion,
   bgImageElement,
+  bgVideoElement,
   logoImage,
 }: CanvasStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -40,6 +43,7 @@ export function CanvasStage({
   const currentTimeRef = useRef(currentTime);
   const getLiveTimeRef = useRef(getLiveTime);
   const bgImageRef = useRef<HTMLImageElement | null>(bgImageElement);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(bgVideoElement || null);
   const logoImageRef = useRef<HTMLImageElement | null>(logoImage);
   const snapNextRef = useRef(true);
 
@@ -48,6 +52,7 @@ export function CanvasStage({
   currentTimeRef.current = currentTime;
   getLiveTimeRef.current = getLiveTime;
   bgImageRef.current = bgImageElement;
+  bgVideoRef.current = bgVideoElement || null;
   logoImageRef.current = logoImage;
 
   useEffect(() => {
@@ -88,6 +93,7 @@ export function CanvasStage({
             camera: cameraRef.current,
             snapCamera: snapNextRef.current,
             bgImage: bgImageRef.current,
+            bgVideo: bgVideoRef.current,
             logoImage: logoImageRef.current,
           });
           snapNextRef.current = false;

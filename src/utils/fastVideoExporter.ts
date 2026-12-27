@@ -13,7 +13,9 @@ export interface FastExportOptions {
   project: ProjectData;
   audioUrl: string | null;
   bgImage?: HTMLImageElement | null;
+  bgVideo?: HTMLVideoElement | null;
   logoImage?: HTMLImageElement | null;
+  gallery?: HTMLImageElement[] | null;
   baseFileName: string;
   isCancelled: () => boolean;
   onProgress: (pct: number, status: string) => void;
@@ -124,20 +126,100 @@ async function pickSupportedAudioConfig(
   if (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined') {
     return null;
   }
-  const safeRate = [48000, 44100].includes(sampleRate) ? sampleRate : 48000;
-  const cfg: AudioEncoderConfig = {
-    codec: 'mp4a.40.2',
-    numberOfChannels: Math.min(2, Math.max(1, numberOfChannels)),
-    sampleRate: safeRate,
-    bitrate: 128_000,
-  };
-  try {
-    const check = await AudioEncoder.isConfigSupported(cfg);
-    if (check.supported) return check.config || cfg;
-  } catch {
-    // unsupported
+  const rates = [sampleRate, 48000, 44100].filter((r, i, arr) => r > 0 && arr.indexOf(r) === i);
+  for (const rate of rates) {
+    const cfg: AudioEncoderConfig = {
+      codec: 'mp4a.40.2',
+      numberOfChannels: Math.min(2, Math.max(1, numberOfChannels)),
+      sampleRate: rate,
+      bitrate: 128_000,
+    };
+    try {
+      const check = await AudioEncoder.isConfigSupported(cfg);
+      if (check.supported) return check.config || cfg;
+    } catch {
+      // try next rate
+    }
   }
   return null;
+}
+
+/**
+ * Safari's AAC AudioEncoder returns a full ESDS descriptor blob as `description`
+ * (starting with tag 0x03), while mp4-muxer expects the raw AudioSpecificConfig.
+ * Extract the DecoderSpecificInfo (tag 0x05) so the audio track is decodable.
+ */
+function extractAacSpecificConfig(description: ArrayBuffer | ArrayBufferView | undefined): ArrayBuffer | null {
+  if (!description) return null;
+  const bytes =
+    description instanceof ArrayBuffer
+      ? new Uint8Array(description)
+      : new Uint8Array(description.buffer, description.byteOffset, description.byteLength);
+  const raw = bytes.slice().buffer;
+  if (bytes.length === 0) return raw;
+  if (bytes[0] !== 0x03) return raw;
+  try {
+    let p = 1;
+    const readLen = (): number => {
+      let len = 0;
+      for (let i = 0; i < 4; i += 1) {
+        const b = bytes[p];
+        p += 1;
+        len = (len << 7) | (b & 0x7f);
+        if (!(b & 0x80)) break;
+      }
+      return len;
+    };
+    readLen(); // ES_Descriptor length
+    p += 2; // ES_ID
+    const flags = bytes[p];
+    p += 1;
+    if (flags & 0x80) p += 2;
+    if (flags & 0x40) {
+      const urlLen = bytes[p];
+      p += 1 + urlLen;
+    }
+    if (flags & 0x20) p += 2;
+    while (p < bytes.length) {
+      const tag = bytes[p];
+      p += 1;
+      const len = readLen();
+      if (tag === 0x04) {
+        p += 13;
+        continue;
+      }
+      if (tag === 0x05) {
+        return bytes.slice(p, p + len).buffer;
+      }
+      p += len;
+    }
+  } catch {
+    // fall through to raw description
+  }
+  return raw;
+}
+
+async function seekBgVideo(video: HTMLVideoElement, t: number): Promise<void> {
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  if (!dur) return;
+  const target = Math.max(0, Math.min(dur - 0.05, t % dur));
+  if (Math.abs(video.currentTime - target) < 0.05) return;
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      video.removeEventListener('seeked', finish);
+      resolve();
+    };
+    video.addEventListener('seeked', finish);
+    try {
+      video.currentTime = target;
+    } catch {
+      finish();
+    }
+    setTimeout(finish, 160);
+  });
 }
 
 function sleep(ms: number): Promise<void> {
@@ -157,7 +239,9 @@ export async function exportVideoWithWebCodecs(
     project,
     audioUrl,
     bgImage,
+    bgVideo,
     logoImage,
+    gallery,
     baseFileName,
     isCancelled,
     onProgress,
@@ -258,10 +342,26 @@ export async function exportVideoWithWebCodecs(
   videoEncoder.configure(videoConfig);
 
   let audioEncoder: AudioEncoder | null = null;
+  let audioChunks = 0;
   if (audioConfig && decodedAudio) {
     audioEncoder = new AudioEncoder({
       output: (chunk, meta) => {
-        muxer.addAudioChunk(chunk, meta);
+        audioChunks += 1;
+        let fixedMeta = meta;
+        if (meta && meta.decoderConfig && meta.decoderConfig.description) {
+          const asc = extractAacSpecificConfig(meta.decoderConfig.description);
+          if (asc) {
+            fixedMeta = {
+              ...meta,
+              decoderConfig: {...meta.decoderConfig, description: asc},
+            };
+          }
+        }
+        try {
+          muxer.addAudioChunk(chunk, fixedMeta);
+        } catch {
+          // ignore single bad chunk
+        }
       },
       error: (err) => {
         encoderError = err instanceof Error ? err : new Error(String(err));
@@ -315,6 +415,8 @@ export async function exportVideoWithWebCodecs(
 
     if (isCancelled()) return null;
     if (encoderError) throw encoderError;
+    // Never ship a silent video: if AAC produced nothing, fall back to MediaRecorder
+    if (audioUrl && audioChunks === 0) return null;
 
     // 2. Render & encode video frames offline as fast as CPU/GPU allows (NO real-time wait!)
     const totalFrames = Math.max(1, Math.ceil(duration * fps));
@@ -331,6 +433,9 @@ export async function exportVideoWithWebCodecs(
       if (encoderError) throw encoderError;
 
       const t = i / fps;
+      if (bgVideo) {
+        await seekBgVideo(bgVideo, t);
+      }
       renderKineticFrame({
         ctx,
         width: safeW,
@@ -344,7 +449,9 @@ export async function exportVideoWithWebCodecs(
         camera,
         snapCamera: i === 0,
         bgImage,
+        bgVideo,
         logoImage,
+        gallery,
       });
 
       const timestampUs = Math.round(i * frameDurationUs);

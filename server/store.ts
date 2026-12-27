@@ -46,6 +46,7 @@ export interface AppSettings {
   templateFontSize: number;
   templateGrain: number;
   templateGlitch: number;
+  templateBgDarkness: number;
 }
 
 export interface AppStore {
@@ -86,6 +87,7 @@ function createDefaultStore(): AppStore {
       templateFontSize: 44,
       templateGrain: 0.2,
       templateGlitch: 0.55,
+      templateBgDarkness: 0.6,
     },
     adminCredential: null,
     users: {},

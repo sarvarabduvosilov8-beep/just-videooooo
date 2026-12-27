@@ -21,6 +21,7 @@ import type {
 import {uploadTempBlobToVercel} from '../utils/blobUpload';
 import {GlassButton} from '@/components/liquid-glass/glass-button';
 import {masterAudioBuffer} from '../utils/audioMaster';
+import {getKodSherGallery} from '../utils/aiImages';
 import {createCameraState, getCanvasDimensions, renderKineticFrame} from '../utils/canvasRenderer';
 import {getOrCreateClientId} from '../utils/clientId';
 import {exportVideoWithWebCodecs, getCappedBitrate} from '../utils/fastVideoExporter';
@@ -33,6 +34,7 @@ interface ExportModalProps {
   project: ProjectData;
   audioUrl: string | null;
   bgImageElement: HTMLImageElement | null;
+  bgVideoElement: HTMLVideoElement | null;
   logoImage: HTMLImageElement | null;
   telegramInitData: string;
   isTelegramMiniApp: boolean;
@@ -129,6 +131,7 @@ export function ExportModal({
   project,
   audioUrl,
   bgImageElement,
+  bgVideoElement,
   logoImage,
   telegramInitData,
   isTelegramMiniApp,
@@ -300,6 +303,20 @@ export function ExportModal({
         throw new Error("Eksport ekrani tayyor emas. Qaytadan urinib ko'ring.");
       }
 
+      // Kod-She'r: generate / reuse 4 AI background images (Pollinations) before rendering
+      let gallery: HTMLImageElement[] | null = null;
+      if (project.settings.theme === 'kod-sher' && project.settings.useAiImages) {
+        setStatusMsg('AI fon rasmlari tayyorlanmoqda...');
+        try {
+          const res = await getKodSherGallery(project, (done, total) => {
+            setStatusMsg(`AI rasmlar tayyorlanmoqda: ${done}/${total}`);
+          });
+          gallery = res.images.length > 0 ? res.images : null;
+        } catch {
+          gallery = null;
+        }
+      }
+
       // 1) Try ULTRA-FAST offline WebCodecs + MP4 Muxer engine first (3x-15x faster than real-time, true 30/60/120fps)
       const fastResult = await exportVideoWithWebCodecs({
         canvas,
@@ -311,7 +328,9 @@ export function ExportModal({
         project,
         audioUrl,
         bgImage: bgImageElement,
+        bgVideo: bgVideoElement,
         logoImage,
+        gallery,
         baseFileName: baseName,
         isCancelled: () => cancelRef.current || !isMountedRef.current,
         onProgress: (pct, status) => {
@@ -369,7 +388,9 @@ export function ExportModal({
         camera,
         snapCamera: true,
         bgImage: bgImageElement,
+        bgVideo: bgVideoElement,
         logoImage,
+        gallery,
       });
 
       // MediaRecorder fallback caps captureStream at 60fps for browser stability
@@ -377,6 +398,18 @@ export function ExportModal({
       const canvasStream = canvas.captureStream(streamFps);
       const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
       if (tracks.length === 0) throw new Error("Video oqimi yaratib bo'lmadi.");
+
+      // Background video: play muted/looped in real time while recording
+      if (bgVideoElement) {
+        try {
+          bgVideoElement.muted = true;
+          bgVideoElement.playsInline = true;
+          bgVideoElement.loop = true;
+          await bgVideoElement.play().catch(() => {});
+        } catch {
+          // ignore
+        }
+      }
 
       if (audioUrl) {
         setStatusMsg('Qo\'shiq ulanmoqda...');
@@ -527,7 +560,9 @@ export function ExportModal({
             camera,
             snapCamera: elapsed < 0.05,
             bgImage: bgImageElement,
+            bgVideo: bgVideoElement,
             logoImage,
+            gallery,
           });
 
           const pct = Math.min(100, Math.round((elapsed / computedDuration) * 100));

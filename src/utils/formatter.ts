@@ -39,6 +39,9 @@ export const DEFAULT_SETTINGS: VisualSettings = {
   tagline: 'kod uslubidagi lirika',
   handle: '@justvideo',
   songLine: '',
+  bgDarkness: 0.6,
+  useAiImages: true,
+  codeLang: 'js',
 };
 
 const ACCENT_WORDS = new Set([
