@@ -24,6 +24,7 @@ import {
   fetchTelegramWebhookInfo,
   getMiniAppUrl,
   handleTelegramWebhookUpdate,
+  normalizeHttpsUrl,
 } from './telegramBot.js';
 
 const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
@@ -730,10 +731,9 @@ export function attachApiRoutes(app: express.Express): void {
   });
 
   app.post('/api/admin/webhook', requireAdmin, async (req, res) => {
-    const baseUrl =
-      typeof req.body?.baseUrl === 'string' && req.body.baseUrl.trim().startsWith('https://')
-        ? req.body.baseUrl.trim().replace(/\/+$/, '')
-        : getMiniAppUrl();
+    const requestedBase =
+      typeof req.body?.baseUrl === 'string' ? normalizeHttpsUrl(req.body.baseUrl) : '';
+    const baseUrl = requestedBase || getMiniAppUrl();
 
     if (!baseUrl) {
       res.status(400).json({
@@ -745,9 +745,28 @@ export function attachApiRoutes(app: express.Express): void {
     const webhookUrl = `${baseUrl}/api/telegram/webhook`;
     const result = await configureTelegramWebhook(webhookUrl);
     if (!result.ok) {
-      res.status(502).json({error: result.description || 'Webhook o\'rnatib bo\'lmadi.'});
+      res.status(502).json({error: result.description || "Webhook o'rnatib bo'lmadi."});
       return;
     }
     res.json({ok: true, webhookUrl, description: result.description});
   });
+
+  // Ensure unknown /api/* paths return clean JSON 404 rather than HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({error: 'API marshruti topilmadi.'});
+  });
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      const message = err instanceof Error ? err.message : 'Server xatoligi.';
+      if (!res.headersSent) {
+        res.status(500).json({error: message});
+      }
+    }
+  );
 }

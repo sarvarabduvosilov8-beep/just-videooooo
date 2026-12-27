@@ -29,6 +29,7 @@ import {
   makeOutroTitle,
   slugifyFileName,
 } from './utils/formatter';
+import {readJsonSafe} from './utils/safeFetch';
 import {
   deleteAudioBlob,
   deleteBgImageBlob,
@@ -132,9 +133,9 @@ export default function App() {
   // Fetch server Groq + Telegram + Blob availability
   useEffect(() => {
     fetch('/api/status')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: ServerStatus | null) => {
-        if (data) setServerStatus(data);
+      .then((res) => readJsonSafe<ServerStatus>(res))
+      .then((parsed) => {
+        if (parsed.ok && parsed.data) setServerStatus(parsed.data);
       })
       .catch(() => {});
   }, []);
@@ -144,9 +145,9 @@ export default function App() {
     if (tgState.initData) headers['x-telegram-init-data'] = tgState.initData;
     if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
     fetch('/api/usage', {headers})
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: QuotaSnapshot | null) => {
-        if (d) setQuota(d);
+      .then((r) => readJsonSafe<QuotaSnapshot>(r))
+      .then((parsed) => {
+        if (parsed.ok && parsed.data) setQuota(parsed.data);
       })
       .catch(() => {});
   }, [tgState.initData, adminToken]);
@@ -464,13 +465,16 @@ export default function App() {
         body: formData,
       });
 
-      const payload = (await response.json()) as TranscriptionResult & {
-        error?: string;
-        quota?: QuotaSnapshot;
-      };
-      if (payload.quota) setQuota(payload.quota);
-      if (!response.ok) {
-        throw new Error(payload.error || 'Transkripsiya xatoligi yuz berdi.');
+      const parsed = await readJsonSafe<
+        TranscriptionResult & {
+          error?: string;
+          quota?: QuotaSnapshot;
+        }
+      >(response);
+      const payload = parsed.data;
+      if (payload?.quota) setQuota(payload.quota);
+      if (!parsed.ok || !payload) {
+        throw new Error(parsed.error || payload?.error || 'Transkripsiya xatoligi yuz berdi.');
       }
 
       setTranscribeStage('Subtitr qatorlari tuzilmoqda...');

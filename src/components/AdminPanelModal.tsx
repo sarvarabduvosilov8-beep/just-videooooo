@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type {AdminStatsPayload} from '../types';
+import {readJsonSafe} from '../utils/safeFetch';
 
 interface AdminPanelModalProps {
   open: boolean;
@@ -69,12 +70,15 @@ export function AdminPanelModal({
         const res = await fetch('/api/admin/stats', {
           headers: {Authorization: `Bearer ${token}`},
         });
-        const data = (await res.json()) as AdminStatsPayload & {error?: string};
+        const parsed = await readJsonSafe<AdminStatsPayload & {error?: string}>(res);
         if (res.status === 401) {
           onLogout();
           return;
         }
-        if (!res.ok) throw new Error(data.error || 'Statistika yuklanmadi.');
+        if (!parsed.ok || !parsed.data) {
+          throw new Error(parsed.error || 'Statistika yuklanmadi.');
+        }
+        const data = parsed.data;
         setStats(data);
         setLimitInput(String(data.settings.dailyLimit));
         if (!webhookBaseUrl) {
@@ -99,10 +103,15 @@ export function AdminPanelModal({
     }
 
     fetch('/api/admin/state')
-      .then((r) => r.json())
-      .then((d: {requiresSetup?: boolean; telegramAdminConfigured?: boolean}) => {
-        setRequiresSetup(Boolean(d.requiresSetup));
-        setTgAdminAvailable(Boolean(d.telegramAdminConfigured));
+      .then((r) => readJsonSafe<{requiresSetup?: boolean; telegramAdminConfigured?: boolean}>(r))
+      .then((parsed) => {
+        if (!parsed.ok || !parsed.data) {
+          setRequiresSetup(false);
+          if (parsed.error) setAuthError(parsed.error);
+          return;
+        }
+        setRequiresSetup(Boolean(parsed.data.requiresSetup));
+        setTgAdminAvailable(Boolean(parsed.data.telegramAdminConfigured));
       })
       .catch(() => setRequiresSetup(false));
   }, [open, adminToken, loadStats]);
@@ -127,11 +136,13 @@ export function AdminPanelModal({
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({password}),
       });
-      const data = (await res.json()) as {token?: string; error?: string};
-      if (!res.ok || !data.token) throw new Error(data.error || 'Sozlashda xatolik.');
+      const parsed = await readJsonSafe<{token?: string; error?: string}>(res);
+      if (!parsed.ok || !parsed.data?.token) {
+        throw new Error(parsed.error || 'Sozlashda xatolik.');
+      }
       setPassword('');
       setConfirmPw('');
-      onAuthenticated(data.token);
+      onAuthenticated(parsed.data.token);
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : 'Xatolik.');
     } finally {
@@ -149,10 +160,12 @@ export function AdminPanelModal({
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({password}),
       });
-      const data = (await res.json()) as {token?: string; error?: string};
-      if (!res.ok || !data.token) throw new Error(data.error || 'Noto\'g\'ri parol.');
+      const parsed = await readJsonSafe<{token?: string; error?: string}>(res);
+      if (!parsed.ok || !parsed.data?.token) {
+        throw new Error(parsed.error || "Noto'g'ri parol.");
+      }
       setPassword('');
-      onAuthenticated(data.token);
+      onAuthenticated(parsed.data.token);
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : 'Kirish xatoligi.');
     } finally {
@@ -169,11 +182,11 @@ export function AdminPanelModal({
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({initData: telegramInitData}),
       });
-      const data = (await res.json()) as {token?: string; error?: string};
-      if (!res.ok || !data.token) {
-        throw new Error(data.error || 'Telegram ID admin ro\'yxatida emas.');
+      const parsed = await readJsonSafe<{token?: string; error?: string}>(res);
+      if (!parsed.ok || !parsed.data?.token) {
+        throw new Error(parsed.error || "Telegram ID admin ro'yxatida emas.");
       }
-      onAuthenticated(data.token);
+      onAuthenticated(parsed.data.token);
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : 'Kirish xatoligi.');
     } finally {
@@ -195,8 +208,8 @@ export function AdminPanelModal({
         },
         body: JSON.stringify({dailyLimit: val}),
       });
-      const data = (await res.json()) as {error?: string};
-      if (!res.ok) throw new Error(data.error || 'Saqlashda xatolik.');
+      const parsed = await readJsonSafe<{error?: string}>(res);
+      if (!parsed.ok) throw new Error(parsed.error || 'Saqlashda xatolik.');
       setActionMsg(`Kunlik limit ${val} taga o'zgartirildi.`);
       onSettingsChanged();
       loadStats(adminToken);
@@ -256,9 +269,11 @@ export function AdminPanelModal({
         },
         body: JSON.stringify({baseUrl: webhookBaseUrl.trim()}),
       });
-      const data = (await res.json()) as {ok?: boolean; webhookUrl?: string; error?: string};
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Webhook ulanmadi.');
-      setActionMsg(`Webhook muvaffaqiyatli ulandi: ${data.webhookUrl}`);
+      const parsed = await readJsonSafe<{ok?: boolean; webhookUrl?: string; error?: string}>(res);
+      if (!parsed.ok || !parsed.data?.ok) {
+        throw new Error(parsed.error || parsed.data?.error || 'Webhook ulanmadi.');
+      }
+      setActionMsg(`Webhook muvaffaqiyatli ulandi: ${parsed.data.webhookUrl}`);
       loadStats(adminToken);
     } catch (err: unknown) {
       setActionMsg(err instanceof Error ? err.message : 'Webhook xatoligi.');

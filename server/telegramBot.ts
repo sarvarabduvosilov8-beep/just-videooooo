@@ -14,18 +14,39 @@ export interface StyledKeyboardButton {
   web_app?: {url: string};
 }
 
+export function normalizeHttpsUrl(raw?: string): string {
+  const clean = (raw || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (clean.startsWith('https://')) {
+    try {
+      const parsed = new URL(clean);
+      return parsed.protocol === 'https:' ? clean : '';
+    } catch {
+      return '';
+    }
+  }
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(clean)) {
+    const withProto = `https://${clean}`;
+    try {
+      const parsed = new URL(withProto);
+      return parsed.protocol === 'https:' ? withProto : '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
 export function getMiniAppUrl(): string {
   const candidates = [
     process.env.TELEGRAM_MINI_APP_URL,
     process.env.APP_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL
-      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-      : '',
-    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_URL,
   ];
   for (const c of candidates) {
-    const clean = (c || '').trim().replace(/\/+$/, '');
-    if (clean.startsWith('https://')) return clean;
+    const normalized = normalizeHttpsUrl(c);
+    if (normalized) return normalized;
   }
   return '';
 }
@@ -300,21 +321,41 @@ export async function configureTelegramWebhook(
   if (!botToken) {
     return {ok: false, description: 'TELEGRAM_BOT_TOKEN sozlanmagan.'};
   }
+  const cleanUrl = (webhookUrl || '').trim();
+  if (!cleanUrl.startsWith('https://')) {
+    return {
+      ok: false,
+      description: 'Webhook manzili https:// bilan boshlanishi shart.',
+    };
+  }
   const secretToken = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
   const payload: Record<string, unknown> = {
-    url: webhookUrl,
+    url: cleanUrl,
     allowed_updates: ['message'],
   };
   if (secretToken) {
     payload.secret_token = secretToken;
   }
-  const res = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload),
-  });
-  const data = (await res.json()) as {ok?: boolean; description?: string};
-  return {ok: Boolean(data.ok), description: data.description};
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const raw = await res.text();
+    let data: {ok?: boolean; description?: string} = {};
+    try {
+      data = JSON.parse(raw) as {ok?: boolean; description?: string};
+    } catch {
+      return {ok: false, description: `Telegram noto'g'ri javob qaytardi (HTTP ${res.status}).`};
+    }
+    return {ok: Boolean(data.ok), description: data.description};
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      description: err instanceof Error ? err.message : 'Telegram bilan ulanishda xatolik.',
+    };
+  }
 }
 
 export async function fetchTelegramWebhookInfo(): Promise<{
@@ -326,7 +367,8 @@ export async function fetchTelegramWebhookInfo(): Promise<{
   if (!botToken) return null;
   try {
     const res = await fetch(`https://api.telegram.org/bot${botToken}/getWebhookInfo`);
-    const data = (await res.json()) as {
+    const raw = await res.text();
+    const data = JSON.parse(raw) as {
       ok?: boolean;
       result?: {url?: string; pending_update_count?: number; last_error_message?: string};
     };

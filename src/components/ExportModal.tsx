@@ -4,6 +4,7 @@ import type {ExportQuality, ProjectData, QuotaSnapshot, ServerStatus} from '../t
 import {createCameraState, getCanvasDimensions, renderKineticFrame} from '../utils/canvasRenderer';
 import {getOrCreateClientId} from '../utils/clientId';
 import {exportLinesToSrt, exportLinesToVtt, formatTimeShort} from '../utils/formatter';
+import {readJsonSafe} from '../utils/safeFetch';
 import {triggerHaptic} from '../utils/telegram';
 
 interface ExportModalProps {
@@ -32,6 +33,9 @@ function triggerDownload(blob: Blob, filename: string): void {
 }
 
 function pickBestVideoMime(): {mimeType: string; ext: 'mp4' | 'webm'} {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return {mimeType: '', ext: 'mp4'};
+  }
   const candidates: Array<{mime: string; ext: 'mp4' | 'webm'}> = [
     {mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4'},
     {mime: 'video/mp4', ext: 'mp4'},
@@ -40,11 +44,15 @@ function pickBestVideoMime(): {mimeType: string; ext: 'mp4' | 'webm'} {
     {mime: 'video/webm', ext: 'webm'},
   ];
   for (const c of candidates) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c.mime)) {
-      return {mimeType: c.mime, ext: c.ext};
+    try {
+      if (MediaRecorder.isTypeSupported(c.mime)) {
+        return {mimeType: c.mime, ext: c.ext};
+      }
+    } catch {
+      // ignore invalid codec check on older Safari
     }
   }
-  return {mimeType: 'video/webm', ext: 'webm'};
+  return {mimeType: '', ext: 'webm'};
 }
 
 export function ExportModal({
@@ -163,6 +171,13 @@ export function ExportModal({
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error("Canvas kontekstini ochib bo'lmadi.");
 
+      if (typeof canvas.captureStream !== 'function') {
+        throw new Error("Bu brauzerda video yozish (captureStream) qo'llab-quvvatlanmaydi. Safari/Chrome oxirgi versiyasidan foydalaning.");
+      }
+      if (typeof MediaRecorder === 'undefined') {
+        throw new Error("Bu brauzerda MediaRecorder mavjud emas. Yangiroq brauzer yoki Telegram ilovasidan foydalaning.");
+      }
+
       const canvasStream = canvas.captureStream(quality.fps);
       const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
@@ -173,8 +188,13 @@ export function ExportModal({
         setStatusMsg('Audio yuklanmoqda...');
         try {
           const response = await fetch(audioUrl);
+          if (!response.ok) throw new Error('Audio fetch failed');
           const arrayBuf = await response.arrayBuffer();
-          audioCtx = new AudioContext();
+          const AudioCtxCtor =
+            window.AudioContext ||
+            (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
+          if (!AudioCtxCtor) throw new Error('AudioContext unavailable');
+          audioCtx = new AudioCtxCtor();
           audioCtxRef.current = audioCtx;
           const decoded = await audioCtx.decodeAudioData(arrayBuf.slice(0));
           const dest = audioCtx.createMediaStreamDestination();
@@ -190,13 +210,26 @@ export function ExportModal({
 
       if (cancelRef.current) return null;
 
-      const {mimeType, ext} = pickBestVideoMime();
+      const preferred = pickBestVideoMime();
       const combinedStream = new MediaStream(tracks);
-      const recorder = new MediaRecorder(combinedStream, {
-        mimeType,
-        videoBitsPerSecond: quality.id === '1080p' ? 7_500_000 : 4_200_000,
-      });
+      const bitRate = quality.id === '1080p' ? 7_500_000 : 4_200_000;
+      let recorder: MediaRecorder;
+      try {
+        recorder = preferred.mimeType
+          ? new MediaRecorder(combinedStream, {
+              mimeType: preferred.mimeType,
+              videoBitsPerSecond: bitRate,
+            })
+          : new MediaRecorder(combinedStream);
+      } catch {
+        // Fallback for iOS Safari WebView when explicit mimeType string is rejected
+        recorder = new MediaRecorder(combinedStream);
+      }
       recorderRef.current = recorder;
+
+      const actualMime = (recorder.mimeType || preferred.mimeType || 'video/mp4').toLowerCase();
+      const ext: 'mp4' | 'webm' = actualMime.includes('mp4') ? 'mp4' : 'webm';
+      const blobType = recorder.mimeType || preferred.mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm');
 
       const chunks: BlobPart[] = [];
       recorder.ondataavailable = (ev) => {
@@ -205,7 +238,7 @@ export function ExportModal({
 
       const donePromise = new Promise<Blob>((resolve) => {
         recorder.onstop = () => {
-          resolve(new Blob(chunks, {type: mimeType}));
+          resolve(new Blob(chunks, {type: blobType}));
         };
       });
 
@@ -316,10 +349,10 @@ export function ExportModal({
           initData: telegramInitData,
         }),
       });
-      const qData = (await qRes.json()) as {quota?: QuotaSnapshot; error?: string};
-      if (qData.quota) onQuotaUpdated(qData.quota);
+      const qParsed = await readJsonSafe<{quota?: QuotaSnapshot; error?: string}>(qRes);
+      if (qParsed.data?.quota) onQuotaUpdated(qParsed.data.quota);
       if (qRes.status === 429) {
-        setErrorMsg(qData.error || 'Bugungi limitingiz tugadi.');
+        setErrorMsg(qParsed.error || qParsed.data?.error || 'Bugungi limitingiz tugadi.');
         triggerHaptic('error');
         return;
       }
@@ -362,10 +395,10 @@ export function ExportModal({
         headers: buildAuthHeaders(),
         body: form,
       });
-      const json = (await res.json()) as {ok?: boolean; error?: string; quota?: QuotaSnapshot};
-      if (json.quota) onQuotaUpdated(json.quota);
-      if (!res.ok || !json.ok) {
-        throw new Error(json.error || 'Telegram botga yuborishda xatolik yuz berdi.');
+      const parsed = await readJsonSafe<{ok?: boolean; error?: string; quota?: QuotaSnapshot}>(res);
+      if (parsed.data?.quota) onQuotaUpdated(parsed.data.quota);
+      if (!parsed.ok || !parsed.data?.ok) {
+        throw new Error(parsed.error || parsed.data?.error || 'Telegram botga yuborishda xatolik yuz berdi.');
       }
       setTgSentOk(true);
       setStatusMsg('Tayyor! Video Telegram chatga yuborildi.');
