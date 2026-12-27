@@ -11,7 +11,17 @@ interface CanvasStageProps {
   getLiveTime: () => number;
   seekVersion: number;
   bgImageElement: HTMLImageElement | null;
+  logoImage: HTMLImageElement | null;
 }
+
+const THEME_LABELS: Record<string, string> = {
+  'js-code': 'JS kod',
+  'visual-code': 'Visual Code',
+  terminal: 'Terminal',
+  'kod-sher': "Kod-She'r",
+  editor: 'Editor',
+  'neon-terminal': 'Neon Terminal',
+};
 
 export function CanvasStage({
   project,
@@ -21,6 +31,7 @@ export function CanvasStage({
   getLiveTime,
   seekVersion,
   bgImageElement,
+  logoImage,
 }: CanvasStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraRef = useRef(createCameraState());
@@ -29,6 +40,7 @@ export function CanvasStage({
   const currentTimeRef = useRef(currentTime);
   const getLiveTimeRef = useRef(getLiveTime);
   const bgImageRef = useRef<HTMLImageElement | null>(bgImageElement);
+  const logoImageRef = useRef<HTMLImageElement | null>(logoImage);
   const snapNextRef = useRef(true);
 
   projectRef.current = project;
@@ -36,10 +48,11 @@ export function CanvasStage({
   currentTimeRef.current = currentTime;
   getLiveTimeRef.current = getLiveTime;
   bgImageRef.current = bgImageElement;
+  logoImageRef.current = logoImage;
 
   useEffect(() => {
     snapNextRef.current = true;
-  }, [seekVersion, project.id, project.settings.aspectRatio, project.settings.theme]);
+  }, [seekVersion, project.id, project.settings.aspectRatio, project.settings.theme, project.settings.templateMode]);
 
   useEffect(() => {
     let rafId = 0;
@@ -75,6 +88,7 @@ export function CanvasStage({
             camera: cameraRef.current,
             snapCamera: snapNextRef.current,
             bgImage: bgImageRef.current,
+            logoImage: logoImageRef.current,
           });
           snapNextRef.current = false;
         }
@@ -117,13 +131,7 @@ export function CanvasStage({
       <div className="pointer-events-none absolute right-5 top-4 hidden text-xs text-[#A2A2B4] tabular-nums sm:block">
         <span>{ar}</span>
         <span className="mx-1.5 text-white/25">·</span>
-        <span>
-          {project.settings.theme === 'js-code'
-            ? 'JS kod'
-            : project.settings.theme === 'visual-code'
-              ? 'Visual Code'
-              : 'Terminal'}
-        </span>
+        <span>{THEME_LABELS[project.settings.theme] || project.settings.theme}</span>
       </div>
     </div>
   );

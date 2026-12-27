@@ -33,6 +33,12 @@ export const DEFAULT_SETTINGS: VisualSettings = {
   bgImageScale: 1.05,
   bgImageKenBurns: true,
   bgFrameOpacity: 0.78,
+  templateMode: 'slow',
+  glitchIntensity: 0.55,
+  brandName: 'JUSTVIDEO',
+  tagline: 'kod uslubidagi lirika',
+  handle: '@justvideo',
+  songLine: '',
 };
 
 const ACCENT_WORDS = new Set([

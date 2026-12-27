@@ -78,6 +78,18 @@ export async function deleteBgImageBlob(projectId: string): Promise<void> {
   await deleteAudioBlob(`bg_${projectId}`);
 }
 
+export async function saveLogoBlob(projectId: string, blob: Blob): Promise<void> {
+  await saveAudioBlob(`logo_${projectId}`, blob);
+}
+
+export async function loadLogoBlob(projectId: string): Promise<Blob | null> {
+  return loadAudioBlob(`logo_${projectId}`);
+}
+
+export async function deleteLogoBlob(projectId: string): Promise<void> {
+  await deleteAudioBlob(`logo_${projectId}`);
+}
+
 export function loadSavedProjects(): ProjectData[] {
   try {
     const raw = localStorage.getItem(PROJECTS_KEY);

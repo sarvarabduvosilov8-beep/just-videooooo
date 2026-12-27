@@ -19,9 +19,11 @@ import type {
   ServerStatus,
 } from '../types';
 import {uploadTempBlobToVercel} from '../utils/blobUpload';
+import {GlassButton} from '@/components/liquid-glass/glass-button';
+import {masterAudioBuffer} from '../utils/audioMaster';
 import {createCameraState, getCanvasDimensions, renderKineticFrame} from '../utils/canvasRenderer';
 import {getOrCreateClientId} from '../utils/clientId';
-import {exportVideoWithWebCodecs, getRecommendedBitrate} from '../utils/fastVideoExporter';
+import {exportVideoWithWebCodecs, getCappedBitrate} from '../utils/fastVideoExporter';
 import {exportLinesToSrt, exportLinesToVtt, formatTimeShort} from '../utils/formatter';
 import {readJsonSafe} from '../utils/safeFetch';
 import {triggerHaptic} from '../utils/telegram';
@@ -31,6 +33,7 @@ interface ExportModalProps {
   project: ProjectData;
   audioUrl: string | null;
   bgImageElement: HTMLImageElement | null;
+  logoImage: HTMLImageElement | null;
   telegramInitData: string;
   isTelegramMiniApp: boolean;
   serverStatus: ServerStatus | null;
@@ -126,6 +129,7 @@ export function ExportModal({
   project,
   audioUrl,
   bgImageElement,
+  logoImage,
   telegramInitData,
   isTelegramMiniApp,
   serverStatus,
@@ -135,7 +139,7 @@ export function ExportModal({
   onClose,
 }: ExportModalProps) {
   const [resolution, setResolution] = useState<ExportResolution>('1080p');
-  const [fps, setFps] = useState<ExportFps>(60);
+  const [fps, setFps] = useState<ExportFps>(30);
   const [isExporting, setIsExporting] = useState(false);
   const [isSendingTg, setIsSendingTg] = useState(false);
   const [tgSentOk, setTgSentOk] = useState(false);
@@ -199,7 +203,7 @@ export function ExportModal({
   );
 
   const dims = getCanvasDimensions(project.settings.aspectRatio, resolution);
-  const estBitrate = getRecommendedBitrate(resolution, fps);
+  const estBitrate = getCappedBitrate(resolution, fps, computedDuration);
   const estSizeMb = ((estBitrate / 8) * computedDuration / (1024 * 1024)).toFixed(1);
 
   const buildAuthHeaders = (): Record<string, string> => {
@@ -307,6 +311,7 @@ export function ExportModal({
         project,
         audioUrl,
         bgImage: bgImageElement,
+        logoImage,
         baseFileName: baseName,
         isCancelled: () => cancelRef.current || !isMountedRef.current,
         onProgress: (pct, status) => {
@@ -364,6 +369,7 @@ export function ExportModal({
         camera,
         snapCamera: true,
         bgImage: bgImageElement,
+        logoImage,
       });
 
       // MediaRecorder fallback caps captureStream at 60fps for browser stability
@@ -373,27 +379,32 @@ export function ExportModal({
       if (tracks.length === 0) throw new Error("Video oqimi yaratib bo'lmadi.");
 
       if (audioUrl) {
-        setStatusMsg('Audio ulanmoqda...');
+        setStatusMsg('Qo\'shiq ulanmoqda...');
+        let decoded: AudioBuffer;
         try {
           const response = await fetch(audioUrl);
-          if (!response.ok) throw new Error('Audio fetch failed');
+          if (!response.ok) throw new Error('Audio faylni o\'qib bo\'lmadi.');
           const arrayBuf = await response.arrayBuffer();
           if (!activeAudioCtx) activeAudioCtx = unlockAudioContext();
-          if (!activeAudioCtx) throw new Error('AudioContext unavailable');
+          if (!activeAudioCtx) throw new Error('AudioContext mavjud emas.');
           audioCtxRef.current = activeAudioCtx;
-
-          const decoded = await activeAudioCtx.decodeAudioData(arrayBuf.slice(0));
-          const dest = activeAudioCtx.createMediaStreamDestination();
-          audioSource = activeAudioCtx.createBufferSource();
-          audioSource.buffer = decoded;
-          audioSource.connect(dest);
-          const audioTrack = dest.stream.getAudioTracks()[0];
-          if (audioTrack && audioTrack.readyState === 'live') {
-            tracks.push(audioTrack);
-          }
-        } catch {
-          setStatusMsg("Audio qo'shilmadi — faqat video yozilmoqda...");
+          decoded = await activeAudioCtx.decodeAudioData(arrayBuf.slice(0));
+        } catch (err) {
+          throw new Error(
+            'Qo\'shiqni o\'qib bo\'lmadi' +
+              (err instanceof Error && err.message ? `: ${err.message}` : '.') +
+              ' Boshqa formatda (MP3/M4A) yuklab ko\'ring.'
+          );
         }
+        // -14 LUFS + oxirgi 1s fade out
+        masterAudioBuffer(decoded);
+        const dest = activeAudioCtx.createMediaStreamDestination();
+        audioSource = activeAudioCtx.createBufferSource();
+        audioSource.buffer = decoded;
+        audioSource.connect(dest);
+        const audioTrack = dest.stream.getAudioTracks()[0];
+        if (!audioTrack) throw new Error('Qo\'shiqni videoga qo\'shib bo\'lmadi.');
+        tracks.push(audioTrack);
       }
 
       if (cancelRef.current) return null;
@@ -516,6 +527,7 @@ export function ExportModal({
             camera,
             snapCamera: elapsed < 0.05,
             bgImage: bgImageElement,
+            logoImage,
           });
 
           const pct = Math.min(100, Math.round((elapsed / computedDuration) * 100));
@@ -887,19 +899,18 @@ export function ExportModal({
           {/* Action Buttons */}
           <div className="space-y-2.5">
             {!isExporting ? (
-              <button
-                type="button"
+              <GlassButton
+                material="tinted"
+                size="lg"
+                className="w-full bg-[#ff2b3d] text-white"
                 disabled={isSendingTg}
                 onClick={handleStartVideoExport}
-                className="glass-btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold disabled:opacity-45"
+                icon={<Video className="h-4 w-4" />}
               >
-                <Video className="h-4 w-4" />
-                <span>
-                  {completedBlob
-                    ? `Qayta yaratish (${resolution.toUpperCase()} · ${fps}fps)`
-                    : `Tezkor video yaratish (${resolution.toUpperCase()} · ${fps}fps)`}
-                </span>
-              </button>
+                {completedBlob
+                  ? `Qayta yaratish (${resolution.toUpperCase()} · ${fps}fps)`
+                  : `Video yaratish (${resolution.toUpperCase()} · ${fps}fps)`}
+              </GlassButton>
             ) : (
               <div className="flex items-center gap-2">
                 <div className="glass-btn flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-medium">
@@ -916,28 +927,20 @@ export function ExportModal({
               </div>
             )}
 
-            <button
-              type="button"
+            <GlassButton
+              material="tinted"
+              size="lg"
+              className="w-full bg-[#1f8fd6] text-white"
               disabled={isExporting || isSendingTg}
               onClick={handleSendToTelegram}
-              className="glass-btn-telegram flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold disabled:opacity-45"
+              icon={<Send className="h-3.5 w-3.5" />}
             >
-              {isSendingTg ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Telegramga yuborilmoqda...</span>
-                </>
-              ) : (
-                <>
-                  <Send className="h-3.5 w-3.5" />
-                  <span>
-                    {isTelegramMiniApp
-                      ? 'Telegram bot chatimga yuborish'
-                      : 'Telegram botga yuborish'}
-                  </span>
-                </>
-              )}
-            </button>
+              {isSendingTg
+                ? 'Telegramga yuborilmoqda...'
+                : isTelegramMiniApp
+                  ? 'Telegram bot chatimga yuborish'
+                  : 'Telegram botga yuborish'}
+            </GlassButton>
           </div>
 
           {completedUrl && !isExporting && (
@@ -964,35 +967,9 @@ export function ExportModal({
           )}
 
           <div className="border-t border-white/10 pt-4">
-            <h3 className="text-xs font-semibold text-[#A2A2B4]">Alohida yuklab olish</h3>
-            <div className="mt-2.5 grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                disabled={project.lines.length === 0}
-                onClick={handleDownloadSrt}
-                className="glass-btn flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium disabled:opacity-40"
-              >
-                <FileText className="h-3.5 w-3.5 text-[#A2A2B4]" />
-                <span>SRT</span>
-              </button>
-              <button
-                type="button"
-                disabled={project.lines.length === 0}
-                onClick={handleDownloadVtt}
-                className="glass-btn flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium disabled:opacity-40"
-              >
-                <FileText className="h-3.5 w-3.5 text-[#A2A2B4]" />
-                <span>VTT</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadJson}
-                className="glass-btn flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium"
-              >
-                <FileCode className="h-3.5 w-3.5 text-[#A2A2B4]" />
-                <span>JSON</span>
-              </button>
-            </div>
+            <p className="text-[11px] leading-relaxed text-[#A2A2B4]">
+              1080×1920 · 30fps · H.264 (yuv420p) · qo&apos;shiq bilan · audio -14 LUFS · 1s fade out · 50 MB gacha
+            </p>
           </div>
         </div>
       </div>

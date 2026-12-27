@@ -266,6 +266,11 @@ export function attachApiRoutes(app: express.Express): void {
       miniAppUrl: getMiniAppUrl(),
       maxUploadBytes: MAX_UPLOAD_BYTES,
       model: 'whisper-large-v3-turbo',
+      templateDefaults: {
+        fontSize: store.settings.templateFontSize,
+        grain: store.settings.templateGrain,
+        glitch: store.settings.templateGlitch,
+      },
     });
   });
 
@@ -963,6 +968,18 @@ export function attachApiRoutes(app: express.Express): void {
     const limit = Number(req.body?.dailyLimit);
     if (Number.isFinite(limit) && limit >= 1 && limit <= 500) {
       store.settings.dailyLimit = Math.floor(limit);
+    }
+    const tplFont = Number(req.body?.templateFontSize);
+    if (Number.isFinite(tplFont) && tplFont >= 20 && tplFont <= 120) {
+      store.settings.templateFontSize = Math.round(tplFont);
+    }
+    const tplGrain = Number(req.body?.templateGrain);
+    if (Number.isFinite(tplGrain) && tplGrain >= 0 && tplGrain <= 1) {
+      store.settings.templateGrain = Number(tplGrain.toFixed(2));
+    }
+    const tplGlitch = Number(req.body?.templateGlitch);
+    if (Number.isFinite(tplGlitch) && tplGlitch >= 0 && tplGlitch <= 1) {
+      store.settings.templateGlitch = Number(tplGlitch.toFixed(2));
     }
     await saveStore(store);
     res.json({ok: true, settings: store.settings});

@@ -1,19 +1,20 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {Download, ShieldCheck, X} from 'lucide-react';
+import {Check, Play, RotateCcw, ShieldCheck, Upload, Video, Wand2} from 'lucide-react';
+import {GlassButton} from '@/components/liquid-glass/glass-button';
+import {GlassTabs} from '@/components/liquid-glass/glass-tabs';
+import {RangeSlider} from '@/components/liquid-glass/controls/RangeSlider';
+import {Switch} from '@/components/liquid-glass/controls/Switch';
 import {AdminPanelModal} from './components/AdminPanelModal';
 import {CanvasStage} from './components/CanvasStage';
 import {ExportModal} from './components/ExportModal';
-import {LeftSidebar} from './components/LeftSidebar';
-import {ManualLyricsModal} from './components/ManualLyricsModal';
-import {RightInspector} from './components/RightInspector';
-import {TimelineEditor} from './components/TimelineEditor';
+import {TemplateThumb} from './components/TemplateThumb';
 import type {
-  LineKind,
+  LyricLine,
   ProjectData,
   QuotaSnapshot,
   ServerStatus,
-  TelegramUserInfo,
-  TokenRole,
+  TemplateMode,
+  ThemeMode,
   TranscriptionLang,
   TranscriptionResult,
   VisualSettings,
@@ -22,106 +23,139 @@ import {uploadTempBlobToVercel} from './utils/blobUpload';
 import {getOrCreateClientId} from './utils/clientId';
 import {createDemoProject, DEMO_MEDIA_URL} from './utils/demoData';
 import {
-  applySmartPattern,
   buildLinesFromGroq,
   buildLinesFromPlainText,
   DEFAULT_SETTINGS,
-  makeId,
+  formatTimeShort,
   makeOutroTitle,
   slugifyFileName,
 } from './utils/formatter';
 import {readJsonSafe} from './utils/safeFetch';
 import {
   deleteAudioBlob,
-  deleteBgImageBlob,
+  deleteLogoBlob,
   loadActiveProjectId,
   loadAudioBlob,
   loadBgImageBlob,
+  loadLogoBlob,
   loadSavedProjects,
   persistActiveProjectId,
   persistProjects,
   saveAudioBlob,
-  saveBgImageBlob,
+  saveLogoBlob,
 } from './utils/storage';
 import {initTelegramMiniApp, triggerHaptic} from './utils/telegram';
 
-const ROLE_CYCLE: TokenRole[] = ['normal', 'accent', 'argument', 'muted'];
+const TEMPLATES: Array<{id: ThemeMode; name: string; desc: string}> = [
+  {id: 'kod-sher', name: "Kod-She'r", desc: 'Qora fon · ulkan kod satrlar · glitch'},
+  {id: 'editor', name: 'Editor', desc: '3D suzuvchi kod muharriri oynasi'},
+  {id: 'neon-terminal', name: 'Neon Terminal', desc: 'CRT terminal · yashil kod buyruqlari'},
+  {id: 'js-code', name: 'JS kod', desc: 'Dot-chained JS va me kursor'},
+  {id: 'visual-code', name: 'Visual Code', desc: 'Shisha IDE oynasi va tablar'},
+  {id: 'terminal', name: 'Terminal', desc: 'Buyruq qatori va blok kursor'},
+];
 
-function createEmptyProject(): ProjectData {
+const LANG_OPTIONS: Array<{value: TranscriptionLang; label: string}> = [
+  {value: 'auto', label: 'Til: avtomatik'},
+  {value: 'uz', label: "Til: o'zbekcha"},
+  {value: 'en', label: 'Til: inglizcha'},
+  {value: 'ru', label: 'Til: ruscha'},
+  {value: 'tr', label: 'Til: turkcha'},
+];
+
+function createEmptyProject(overrides?: Partial<VisualSettings>): ProjectData {
   const now = Date.now();
   return {
-    id: makeId('proj'),
-    name: 'Yangi loyiha',
+    id: `proj_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: 'Yangi trek',
     fileName: 'yangi_trek.js',
     audioName: '',
     audioSourceType: 'none',
     bgImageSourceType: 'none',
-    duration: 24,
+    logoSourceType: 'none',
+    duration: 45,
     language: 'auto',
     lines: [],
-    settings: {
-      ...DEFAULT_SETTINGS,
-      outroTitle: 'YANGI_TREK',
-    },
+    settings: {...DEFAULT_SETTINGS, theme: 'kod-sher', ...overrides},
     createdAt: now,
     updatedAt: now,
   };
 }
 
+function normalizeProject(p: ProjectData): ProjectData {
+  return {...p, settings: {...DEFAULT_SETTINGS, ...(p.settings || {})}};
+}
+
+function lineText(line: LyricLine): string {
+  const raw = (line.rawText || line.tokens.map((t) => t.text).join(' ')).trim();
+  if (!raw) return '';
+  if (line.kind === 'comment') return raw.startsWith('//') ? raw : `// ${raw}`;
+  return raw;
+}
+
+function linesToText(lines: LyricLine[]): string {
+  return lines
+    .map((l) => lineText(l))
+    .filter(Boolean)
+    .join('\n');
+}
+
 export default function App() {
   const [projects, setProjects] = useState<ProjectData[]>(() => {
-    const saved = loadSavedProjects();
+    const saved = loadSavedProjects().map(normalizeProject);
     if (saved.length > 0) return saved;
     return [createDemoProject()];
   });
 
   const [activeId, setActiveId] = useState<string>(() => {
+    const saved = loadSavedProjects().map(normalizeProject);
     const savedId = loadActiveProjectId();
-    const saved = loadSavedProjects();
     if (savedId && saved.some((p) => p.id === savedId)) return savedId;
     if (saved.length > 0) return saved[0].id;
     return 'demo_last_christmas';
   });
 
   const activeProject = projects.find((p) => p.id === activeId) || projects[0];
+  const settings = activeProject.settings;
 
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [bgImageUrl, setBgImageUrl] = useState<string | null>(null);
   const [bgImageElement, setBgImageElement] = useState<HTMLImageElement | null>(null);
+  const [logoImage, setLogoImage] = useState<HTMLImageElement | null>(null);
 
-  const [tgState, setTgState] = useState<{
-    isMiniApp: boolean;
-    initData: string;
-    user: TelegramUserInfo | null;
-  }>({isMiniApp: false, initData: '', user: null});
+  const [tgState, setTgState] = useState<{isMiniApp: boolean; initData: string}>({
+    isMiniApp: false,
+    initData: '',
+  });
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState(1);
   const [seekVersion, setSeekVersion] = useState(0);
 
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcribeStage, setTranscribeStage] = useState('');
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [transcribeError, setTranscribeError] = useState<string | null>(null);
+  const [lyricsText, setLyricsText] = useState<string>(() => linesToText(activeProject.lines));
 
   const [exportOpen, setExportOpen] = useState(false);
-  const [manualOpen, setManualOpen] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
 
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
-  const bgObjectUrlRef = useRef<string | null>(null);
+  const logoUrlRef = useRef<string | null>(null);
   const liveAudioRef = useRef<{projectId: string; blob: Blob; name: string; mimeType: string} | null>(null);
   const syntheticClockRef = useRef<number>(0);
   const lastRafRef = useRef<number>(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const defaultsAppliedRef = useRef(false);
 
-  // Initialize Telegram Mini App SDK safely
   useEffect(() => {
-    setTgState(initTelegramMiniApp());
+    const init = initTelegramMiniApp();
+    setTgState({isMiniApp: init.isMiniApp, initData: init.initData});
   }, []);
 
   useEffect(() => {
@@ -132,7 +166,7 @@ export default function App() {
     persistActiveProjectId(activeProject.id);
   }, [activeProject.id]);
 
-  // Fetch server Groq + Telegram + Blob availability
+  // Server status (Groq, Telegram, Blob, template defaults)
   useEffect(() => {
     fetch('/api/status')
       .then((res) => readJsonSafe<ServerStatus>(res))
@@ -141,6 +175,31 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
+
+  // Apply admin template defaults to untouched projects once
+  useEffect(() => {
+    if (!serverStatus?.templateDefaults || defaultsAppliedRef.current) return;
+    defaultsAppliedRef.current = true;
+    const t = serverStatus.templateDefaults;
+    setProjects((list) =>
+      list.map((p) => {
+        const isUntouched =
+          p.settings.fontSize === DEFAULT_SETTINGS.fontSize &&
+          p.settings.grainIntensity === DEFAULT_SETTINGS.grainIntensity &&
+          p.settings.glitchIntensity === DEFAULT_SETTINGS.glitchIntensity;
+        if (!isUntouched) return p;
+        return {
+          ...p,
+          settings: {
+            ...p.settings,
+            fontSize: t.fontSize,
+            grainIntensity: t.grain,
+            glitchIntensity: t.glitch,
+          },
+        };
+      })
+    );
+  }, [serverStatus]);
 
   const refreshQuota = useCallback(() => {
     const headers: Record<string, string> = {'x-client-id': getOrCreateClientId()};
@@ -158,7 +217,7 @@ export default function App() {
     refreshQuota();
   }, [refreshQuota]);
 
-  // Load media URL for active project
+  // Load audio for active project
   useEffect(() => {
     let cancelled = false;
     setIsPlaying(false);
@@ -166,6 +225,7 @@ export default function App() {
     syntheticClockRef.current = 0;
     setSeekVersion((v) => v + 1);
     setTranscribeError(null);
+    setLyricsText(linesToText(activeProject.lines));
 
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
@@ -197,51 +257,56 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject.id, activeProject.audioSourceType]);
 
-  // Load custom background image from IndexedDB for active project
+  // Load legacy background image for active project
   useEffect(() => {
     let cancelled = false;
-    if (bgObjectUrlRef.current) {
-      URL.revokeObjectURL(bgObjectUrlRef.current);
-      bgObjectUrlRef.current = null;
-    }
-
+    setBgImageElement(null);
     if (activeProject.bgImageSourceType === 'indexeddb') {
       loadBgImageBlob(activeProject.id).then((blob) => {
-        if (cancelled) return;
-        if (blob) {
-          const url = URL.createObjectURL(blob);
-          bgObjectUrlRef.current = url;
-          setBgImageUrl(url);
-          const img = new Image();
-          img.onload = () => {
-            if (!cancelled) setBgImageElement(img);
-          };
-          img.src = url;
-        } else {
-          setBgImageUrl(null);
-          setBgImageElement(null);
-        }
+        if (cancelled || !blob) return;
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          if (!cancelled) setBgImageElement(img);
+          URL.revokeObjectURL(url);
+        };
+        img.src = url;
       });
-      return () => {
-        cancelled = true;
-      };
     }
-
-    setBgImageUrl(null);
-    setBgImageElement(null);
     return () => {
       cancelled = true;
     };
   }, [activeProject.id, activeProject.bgImageSourceType]);
 
+  // Load logo for active project
   useEffect(() => {
-    if (mediaRef.current) {
-      mediaRef.current.playbackRate = playbackRate;
+    let cancelled = false;
+    if (logoUrlRef.current) {
+      URL.revokeObjectURL(logoUrlRef.current);
+      logoUrlRef.current = null;
     }
-  }, [playbackRate]);
+    setLogoImage(null);
+    if (activeProject.logoSourceType === 'indexeddb') {
+      loadLogoBlob(activeProject.id).then((blob) => {
+        if (cancelled || !blob) return;
+        const url = URL.createObjectURL(blob);
+        logoUrlRef.current = url;
+        const img = new Image();
+        img.onload = () => {
+          if (!cancelled) setLogoImage(img);
+        };
+        img.src = url;
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProject.id, activeProject.logoSourceType]);
 
+  // Playback clock
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -255,14 +320,8 @@ export default function App() {
       if (el && audioUrl) {
         setCurrentTime(el.currentTime);
       } else {
-        const endDur = Math.max(
-          5,
-          activeProject.duration ||
-            (activeProject.lines.length > 0
-              ? activeProject.lines[activeProject.lines.length - 1].end + 4
-              : 24)
-        );
-        syntheticClockRef.current += dt * playbackRate;
+        const endDur = Math.max(4, activeProject.duration || 45);
+        syntheticClockRef.current += dt;
         if (syntheticClockRef.current >= endDur) {
           syntheticClockRef.current = 0;
           setIsPlaying(false);
@@ -274,7 +333,7 @@ export default function App() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, audioUrl, playbackRate, activeProject.duration, activeProject.lines]);
+  }, [isPlaying, audioUrl, activeProject.duration]);
 
   const getLiveTime = useCallback(() => {
     const el = mediaRef.current;
@@ -305,11 +364,10 @@ export default function App() {
           })
           .catch(() => setIsPlaying(false));
       }
-    } else if (activeProject.lines.length > 0) {
+    } else {
       setIsPlaying((v) => !v);
-      triggerHaptic('light');
     }
-  }, [audioUrl, isPlaying, activeProject.lines.length]);
+  }, [audioUrl, isPlaying]);
 
   const handleSeek = useCallback(
     (time: number) => {
@@ -324,28 +382,10 @@ export default function App() {
     [activeProject.duration, audioUrl]
   );
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
-      ) {
-        return;
-      }
-      if (exportOpen || manualOpen || guideOpen) return;
-      e.preventDefault();
-      handleTogglePlay();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, exportOpen, manualOpen, guideOpen]);
-
   const handleUploadFile = async (file: File) => {
     setTranscribeError(null);
     if (!file || file.size === 0) {
-      setTranscribeError("Fayl bo'sh (0 bayt). Iltimos, boshqa audio yoki video fayl tanlang.");
+      setTranscribeError("Fayl bo'sh (0 bayt). Boshqa audio yoki video fayl tanlang.");
       return;
     }
     if (file.size > 25 * 1024 * 1024) {
@@ -353,7 +393,6 @@ export default function App() {
       return;
     }
 
-    // Keep live File reference in RAM (avoids iOS Telegram WebView IndexedDB Blob 0-byte bug!)
     liveAudioRef.current = {
       projectId: activeProject.id,
       blob: file,
@@ -361,7 +400,6 @@ export default function App() {
       mimeType: file.type || 'audio/mpeg',
     };
 
-    // Persist in IndexedDB in background (never blocks immediate transcription)
     saveAudioBlob(activeProject.id, file).catch(() => {});
     const tempUrl = URL.createObjectURL(file);
 
@@ -406,39 +444,35 @@ export default function App() {
     triggerHaptic('success');
   };
 
-  const handleUploadBgImage = async (file: File) => {
+  const handleUploadLogo = async (file: File) => {
     if (!file.type.startsWith('image/')) return;
-    if (file.size > 10 * 1024 * 1024) return;
-    await saveBgImageBlob(activeProject.id, file);
+    if (file.size > 5 * 1024 * 1024) return;
+    await saveLogoBlob(activeProject.id, file);
     const url = URL.createObjectURL(file);
-    if (bgObjectUrlRef.current) URL.revokeObjectURL(bgObjectUrlRef.current);
-    bgObjectUrlRef.current = url;
-    setBgImageUrl(url);
-
+    if (logoUrlRef.current) URL.revokeObjectURL(logoUrlRef.current);
+    logoUrlRef.current = url;
     const img = new Image();
-    img.onload = () => setBgImageElement(img);
+    img.onload = () => setLogoImage(img);
     img.src = url;
-
     updateActiveProject((prev) => ({
       ...prev,
-      bgImageSourceType: 'indexeddb',
-      bgImageName: file.name,
+      logoSourceType: 'indexeddb',
+      logoName: file.name,
     }));
     triggerHaptic('light');
   };
 
-  const handleRemoveBgImage = async () => {
-    await deleteBgImageBlob(activeProject.id);
-    if (bgObjectUrlRef.current) {
-      URL.revokeObjectURL(bgObjectUrlRef.current);
-      bgObjectUrlRef.current = null;
+  const handleRemoveLogo = async () => {
+    await deleteLogoBlob(activeProject.id);
+    if (logoUrlRef.current) {
+      URL.revokeObjectURL(logoUrlRef.current);
+      logoUrlRef.current = null;
     }
-    setBgImageUrl(null);
-    setBgImageElement(null);
+    setLogoImage(null);
     updateActiveProject((prev) => ({
       ...prev,
-      bgImageSourceType: 'none',
-      bgImageName: undefined,
+      logoSourceType: 'none',
+      logoName: undefined,
     }));
   };
 
@@ -446,6 +480,7 @@ export default function App() {
     if (activeProject.audioSourceType === 'none') return;
     setTranscribeError(null);
     setIsTranscribing(true);
+    setUploadPct(null);
     setTranscribeStage('Audio tayyorlanmoqda...');
 
     try {
@@ -455,7 +490,7 @@ export default function App() {
 
       if (activeProject.audioSourceType === 'demo') {
         const res = await fetch(DEMO_MEDIA_URL);
-        if (!res.ok) throw new Error("Demo audio yuklanmadi.");
+        if (!res.ok) throw new Error('Demo audio yuklanmadi.');
         blob = await res.blob();
         filename = 'demo_last_christmas.mp4';
         mimeType = blob.type || 'video/mp4';
@@ -468,23 +503,20 @@ export default function App() {
       }
 
       if (!blob || blob.size === 0) {
-        throw new Error('Audio fayl topilmadi yoki bo\'sh. Iltimos, faylni qaytadan yuklang.');
+        throw new Error("Audio fayl topilmadi yoki bo'sh. Iltimos, faylni qaytadan yuklang.");
       }
 
-      // Convert to raw ArrayBuffer in RAM to bypass iOS WKWebView FormData/IndexedDB Blob corruption
       const rawBytes = await blob.arrayBuffer();
       if (rawBytes.byteLength === 0) {
         throw new Error("Fayl ma'lumotlarini o'qib bo'lmadi. Boshqa fayl tanlab ko'ring.");
       }
 
-      // Pure ASCII sanitized filename for HTTP header compatibility (fixes '?' and en-dash '–' bugs)
       const extMatch = filename.match(/\.(mp3|wav|m4a|mp4|mpeg|mpga|ogg|oga|flac|webm|mov)$/i);
       const safeExt = extMatch ? extMatch[0].toLowerCase() : '.mp3';
       const safeAsciiName =
         (filename.replace(/\.[^/.]+$/, '').replace(/[^\w.-]/g, '_').replace(/_+/g, '_').slice(0, 60) ||
           'audio_track') + safeExt;
 
-      // If file > 3.5 MB and Vercel Blob is connected, upload directly to Blob (bypasses Vercel 4.5 MB limit -> up to 25 MB!)
       const DIRECT_BLOB_THRESHOLD = 3.5 * 1024 * 1024;
       const reqHeaders: Record<string, string> = {'x-client-id': getOrCreateClientId()};
       if (tgState.initData) reqHeaders['x-telegram-init-data'] = tgState.initData;
@@ -497,16 +529,16 @@ export default function App() {
           new Blob([rawBytes], {type: mimeType || 'audio/mpeg'}),
           safeAsciiName,
           mimeType || 'audio/mpeg',
-          (pct) => setTranscribeStage(`Fayl yuklanmoqda... ${pct}%`),
+          (pct) => {
+            setUploadPct(Math.round(pct));
+            setTranscribeStage(`Fayl yuklanmoqda... ${Math.round(pct)}%`);
+          },
           serverStatus?.blobAccess === 'public' ? 'public' : 'private'
         );
         setTranscribeStage('Groq Whisper tahlil qilmoqda...');
         response = await fetch('/api/transcribe', {
           method: 'POST',
-          headers: {
-            ...reqHeaders,
-            'Content-Type': 'application/json',
-          },
+          headers: {...reqHeaders, 'Content-Type': 'application/json'},
           body: JSON.stringify({
             blobUrl,
             fileName: safeAsciiName,
@@ -531,10 +563,7 @@ export default function App() {
       }
 
       const parsed = await readJsonSafe<
-        TranscriptionResult & {
-          error?: string;
-          quota?: QuotaSnapshot;
-        }
+        TranscriptionResult & {error?: string; quota?: QuotaSnapshot}
       >(response);
       const payload = parsed.data;
       if (payload?.quota) setQuota(payload.quota);
@@ -553,6 +582,7 @@ export default function App() {
         duration: payload.duration > 0 ? Math.max(prev.duration, payload.duration) : prev.duration,
         lines: newLines,
       }));
+      setLyricsText(linesToText(newLines));
       handleSeek(0);
       triggerHaptic('success');
     } catch (err: unknown) {
@@ -561,6 +591,7 @@ export default function App() {
       triggerHaptic('error');
     } finally {
       setIsTranscribing(false);
+      setUploadPct(null);
       setTranscribeStage('');
     }
   };
@@ -577,20 +608,28 @@ export default function App() {
   };
 
   const handleCreateProject = () => {
-    const proj = createEmptyProject();
+    const defaults = serverStatus?.templateDefaults;
+    const proj = createEmptyProject(
+      defaults
+        ? {
+            fontSize: defaults.fontSize,
+            grainIntensity: defaults.grain,
+            glitchIntensity: defaults.glitch,
+          }
+        : undefined
+    );
     setProjects((prev) => [proj, ...prev]);
     setActiveId(proj.id);
+    setLyricsText('');
   };
 
   const handleDeleteProject = (id: string) => {
     if (projects.length <= 1) return;
     const next = projects.filter((p) => p.id !== id);
     setProjects(next);
-    if (activeId === id) {
-      setActiveId(next[0].id);
-    }
+    if (activeId === id) setActiveId(next[0].id);
     deleteAudioBlob(id);
-    deleteBgImageBlob(id);
+    deleteLogoBlob(id);
   };
 
   const handleUpdateSettings = (patch: Partial<VisualSettings>) => {
@@ -600,126 +639,59 @@ export default function App() {
     }));
   };
 
-  const handleApplyManualLyrics = (text: string) => {
-    const lines = buildLinesFromPlainText(text, activeProject.duration || 24);
-    if (lines.length === 0) return;
+  const handleLyricsChange = (value: string) => {
+    setLyricsText(value);
+    const dur =
+      activeProject.duration > 0 ? activeProject.duration : settings.templateMode === 'fast' ? 33 : 45;
     updateActiveProject((prev) => ({
       ...prev,
-      lines,
-      duration: Math.max(prev.duration, lines[lines.length - 1].end + 3),
+      lines: buildLinesFromPlainText(value, dur),
     }));
+  };
+
+  const handleTemplateChange = (theme: ThemeMode) => {
+    updateActiveProject((prev) => {
+      const nextMode = prev.settings.templateMode || 'slow';
+      const nextDuration =
+        prev.audioSourceType === 'none' && theme === 'kod-sher'
+          ? nextMode === 'fast'
+            ? 33
+            : 45
+          : prev.duration;
+      return {
+        ...prev,
+        duration: nextDuration,
+        settings: {...prev.settings, theme},
+        lines:
+          nextDuration !== prev.duration ? buildLinesFromPlainText(lyricsText, nextDuration) : prev.lines,
+      };
+    });
     handleSeek(0);
   };
 
-  const handleUpdateLineKind = (lineId: string, kind: LineKind) => {
-    updateActiveProject((prev) => ({
-      ...prev,
-      lines: prev.lines.map((line) => (line.id === lineId ? {...line, kind} : line)),
-    }));
+  const handleModeChange = (mode: TemplateMode) => {
+    updateActiveProject((prev) => {
+      const nextDuration = prev.audioSourceType === 'none' ? (mode === 'fast' ? 33 : 45) : prev.duration;
+      return {
+        ...prev,
+        duration: nextDuration,
+        settings: {...prev.settings, templateMode: mode},
+        lines:
+          nextDuration !== prev.duration ? buildLinesFromPlainText(lyricsText, nextDuration) : prev.lines,
+      };
+    });
+    handleSeek(0);
   };
 
-  const handleCycleTokenRole = (lineId: string, tokenId: string) => {
-    updateActiveProject((prev) => ({
-      ...prev,
-      lines: prev.lines.map((line) => {
-        if (line.id !== lineId) return line;
-        return {
-          ...line,
-          tokens: line.tokens.map((tok) => {
-            if (tok.id !== tokenId) return tok;
-            const nextIdx = (ROLE_CYCLE.indexOf(tok.role) + 1) % ROLE_CYCLE.length;
-            return {...tok, role: ROLE_CYCLE[nextIdx]};
-          }),
-        };
-      }),
-    }));
-  };
-
-  const handleUpdateTokenText = (lineId: string, tokenId: string, text: string) => {
-    updateActiveProject((prev) => ({
-      ...prev,
-      lines: prev.lines.map((line) => {
-        if (line.id !== lineId) return line;
-        return {
-          ...line,
-          tokens: line.tokens.map((tok) => (tok.id === tokenId ? {...tok, text} : tok)),
-        };
-      }),
-    }));
-  };
-
-  const handleShiftLineTiming = (lineId: string, delta: number) => {
-    updateActiveProject((prev) => ({
-      ...prev,
-      lines: prev.lines.map((line) => {
-        if (line.id !== lineId) return line;
-        const shift = line.start + delta < 0 ? -line.start : delta;
-        return {
-          ...line,
-          start: Number((line.start + shift).toFixed(2)),
-          end: Number((line.end + shift).toFixed(2)),
-          tokens: line.tokens.map((tok) => ({
-            ...tok,
-            start: Number((tok.start + shift).toFixed(2)),
-            end: Number((tok.end + shift).toFixed(2)),
-          })),
-        };
-      }),
-    }));
-  };
-
-  const handleAddLine = () => {
-    const lastEnd =
-      activeProject.lines.length > 0
-        ? activeProject.lines[activeProject.lines.length - 1].end
-        : currentTime;
-    const start = Number((lastEnd + 0.3).toFixed(2));
-    const newLine = {
-      id: makeId('ln'),
-      kind: 'code' as LineKind,
-      start,
-      end: Number((start + 2.4).toFixed(2)),
-      tokens: [
-        {id: makeId('tok'), text: 'yangi', start, end: start + 0.8, role: 'normal' as TokenRole},
-        {
-          id: makeId('tok'),
-          text: 'qator',
-          start: start + 0.8,
-          end: start + 1.6,
-          role: 'accent' as TokenRole,
-        },
-        {
-          id: makeId('tok'),
-          text: 'matni',
-          start: start + 1.6,
-          end: start + 2.4,
-          role: 'argument' as TokenRole,
-        },
-      ],
-    };
-    updateActiveProject((prev) => ({
-      ...prev,
-      lines: [...prev.lines, newLine],
-      duration: Math.max(prev.duration, newLine.end + 3),
-    }));
-  };
-
-  const handleDeleteLine = (lineId: string) => {
-    updateActiveProject((prev) => ({
-      ...prev,
-      lines: prev.lines.filter((l) => l.id !== lineId),
-    }));
-  };
-
-  const handleApplyPattern = (pattern: 'mixed' | 'code' | 'comment' | 'plain') => {
-    updateActiveProject((prev) => ({
-      ...prev,
-      lines: applySmartPattern(prev.lines, pattern),
-    }));
-  };
+  const hasAudio = activeProject.audioSourceType !== 'none';
+  const isKodSher = settings.theme === 'kod-sher';
+  const modeOptions: Array<{value: TemplateMode; label: string}> = [
+    {value: 'slow', label: 'Sekin · 45s'},
+    {value: 'fast', label: 'Tez · 33s'},
+  ];
 
   return (
-    <div className="ambient-backdrop safe-top safe-bottom flex h-screen w-full flex-col overflow-hidden text-[#F5F5FA]">
+    <div className="ambient-backdrop safe-top safe-bottom min-h-screen w-full text-[#F5F5FA]">
       {audioUrl && (
         <video
           ref={mediaRef}
@@ -737,98 +709,33 @@ export default function App() {
         />
       )}
 
-      {/* Translucent Liquid Glass Top Bar (3 zones) */}
-      <header className="glass-bar flex h-14 shrink-0 items-center justify-between gap-8 border-b px-5">
-        <span className="whitespace-nowrap shrink-0 text-base font-bold tracking-tight text-white">
-          KodLyric Studio
+      {/* Top bar */}
+      <header className="glass-bar sticky top-0 z-30 flex h-14 items-center justify-between border-b px-4">
+        <span className="text-base font-extrabold tracking-tight text-white">
+          Just<span className="text-[#FF5A6D]">Video</span>
         </span>
-
-        <nav className="hidden items-center gap-6 text-xs font-medium text-[#A2A2B4] md:flex">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={handleLoadDemo}
-            className="whitespace-nowrap shrink-0 transition-colors hover:text-white"
+            className="rounded-full px-2 py-1 text-[11px] font-semibold text-[#C9C9D4] transition-colors hover:text-white"
           >
             Demo
           </button>
-          <a
-            href="#subtitrlar"
-            className="whitespace-nowrap shrink-0 transition-colors hover:text-white"
-          >
-            Subtitrlar
-          </a>
-          <button
-            type="button"
-            onClick={() => setManualOpen(true)}
-            className="whitespace-nowrap shrink-0 transition-colors hover:text-white"
-          >
-            Matn kiritish
-          </button>
-          <button
-            type="button"
-            onClick={() => setAdminOpen(true)}
-            className="whitespace-nowrap shrink-0 transition-colors hover:text-white"
-          >
-            Admin
-          </button>
-          <button
-            type="button"
-            onClick={() => setGuideOpen(true)}
-            className="whitespace-nowrap shrink-0 transition-colors hover:text-white"
-          >
-            Qo&apos;llanma
-          </button>
-        </nav>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
+          <GlassButton
+            size="md"
+            material="tinted"
+            className="w-10 !px-0 bg-white/10 text-white"
             aria-label="Admin panel"
+            icon={<ShieldCheck className="h-4 w-4" />}
             onClick={() => setAdminOpen(true)}
-            className="glass-btn flex h-8 w-8 items-center justify-center rounded-lg md:hidden"
-          >
-            <ShieldCheck className="h-4 w-4 text-[#FF5A6D]" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (isPlaying) handleTogglePlay();
-              triggerHaptic('medium');
-              setExportOpen(true);
-            }}
-            className="glass-btn-primary flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Videoni yuklab olish</span>
-            <span className="sm:hidden">Eksport</span>
-          </button>
+          />
         </div>
       </header>
 
-      {/* Floating Liquid Glass Studio Workspace */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 lg:flex-row lg:overflow-hidden">
-        <LeftSidebar
-          projects={projects}
-          activeProject={activeProject}
-          serverStatus={serverStatus}
-          quota={quota}
-          isTranscribing={isTranscribing}
-          transcribeStage={transcribeStage}
-          transcribeError={transcribeError}
-          onSelectProject={setActiveId}
-          onCreateProject={handleCreateProject}
-          onDeleteProject={handleDeleteProject}
-          onLoadDemo={handleLoadDemo}
-          onUploadFile={handleUploadFile}
-          onTranscribe={handleTranscribe}
-          onChangeLanguage={(language: TranscriptionLang) =>
-            updateActiveProject((prev) => ({...prev, language}))
-          }
-          onOpenManualModal={() => setManualOpen(true)}
-          onRenameProject={(name) => updateActiveProject((prev) => ({...prev, name}))}
-        />
-
-        <main className="flex min-h-[420px] min-w-0 flex-1 flex-col gap-3 lg:min-h-0">
+      <main className="mx-auto flex w-full max-w-[460px] flex-col gap-3 px-3 pb-12 pt-3">
+        {/* Live preview */}
+        <section className="flex flex-col gap-2">
           <CanvasStage
             project={activeProject}
             currentTime={currentTime}
@@ -837,46 +744,430 @@ export default function App() {
             getLiveTime={getLiveTime}
             seekVersion={seekVersion}
             bgImageElement={bgImageElement}
+            logoImage={logoImage}
+          />
+          <div className="flex items-center justify-center gap-3">
+            <GlassButton
+              size="md"
+              material="tinted"
+              className="bg-white/12 text-white"
+              icon={
+                isPlaying ? (
+                  <span className="block h-3 w-3 rounded-[2px] bg-current" />
+                ) : (
+                  <Play className="h-4 w-4" />
+                )
+              }
+              onClick={handleTogglePlay}
+            >
+              {isPlaying ? 'Pauza' : 'Ijro etish'}
+            </GlassButton>
+            <GlassButton
+              size="md"
+              className="w-10 !px-0 text-white"
+              aria-label="Boshiga qaytish"
+              icon={<RotateCcw className="h-4 w-4" />}
+              onClick={() => handleSeek(0)}
+            />
+            <span className="font-mono text-[11px] text-[#A2A2B4] tabular-nums">
+              {formatTimeShort(currentTime)} / {formatTimeShort(activeProject.duration || 45)}
+            </span>
+          </div>
+        </section>
+
+        {/* Projects strip */}
+        <section className="glass-panel flex items-center gap-2 overflow-x-auto rounded-2xl p-2">
+          {projects.map((proj) => {
+            const active = proj.id === activeProject.id;
+            return (
+              <button
+                key={proj.id}
+                type="button"
+                onClick={() => setActiveId(proj.id)}
+                className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-semibold transition-all ${
+                  active
+                    ? 'bg-[#ff2b3d] text-white shadow-[0_6px_18px_rgba(255,43,61,0.35)]'
+                    : 'bg-white/8 text-[#C9C9D4] hover:bg-white/15'
+                }`}
+              >
+                {proj.name.slice(0, 22)}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={handleCreateProject}
+            className="shrink-0 rounded-full border border-dashed border-white/25 px-3 py-1.5 text-[11px] font-semibold text-[#F5F5FA] hover:border-white/50"
+          >
+            + Yangi
+          </button>
+          {projects.length > 1 && activeProject.id !== 'demo_last_christmas' && (
+            <button
+              type="button"
+              onClick={() => handleDeleteProject(activeProject.id)}
+              className="shrink-0 rounded-full px-2 py-1.5 text-[11px] text-[#A2A2B4] hover:text-[#FF5A6D]"
+            >
+              O&apos;chirish
+            </button>
+          )}
+        </section>
+
+        {/* STEP 1 — Song */}
+        <section className="glass-panel rounded-2xl p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold tracking-wide text-white">1 · Qo&apos;shiq yuklash</h3>
+            {hasAudio && !isTranscribing && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-emerald-400">
+                <Check className="h-3 w-3" /> Yuklandi
+              </span>
+            )}
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*,video/mp4,video/webm,video/quicktime,.mp3,.wav,.m4a,.ogg,.flac"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleUploadFile(file);
+              e.target.value = '';
+            }}
           />
 
-          <TimelineEditor
-            lines={activeProject.lines}
-            duration={activeProject.duration}
-            currentTime={currentTime}
-            isPlaying={isPlaying}
-            playbackRate={playbackRate}
-            hasAudio={Boolean(audioUrl)}
-            onTogglePlay={handleTogglePlay}
-            onSeek={handleSeek}
-            onChangePlaybackRate={setPlaybackRate}
-            onUpdateLineKind={handleUpdateLineKind}
-            onCycleTokenRole={handleCycleTokenRole}
-            onUpdateTokenText={handleUpdateTokenText}
-            onShiftLineTiming={handleShiftLineTiming}
-            onAddLine={handleAddLine}
-            onDeleteLine={handleDeleteLine}
-            onApplyPattern={handleApplyPattern}
+          {!hasAudio ? (
+            <div className="mt-3">
+              <GlassButton
+                material="tinted"
+                size="lg"
+                className="w-full bg-[#ff2b3d] text-white"
+                icon={<Upload className="h-4 w-4" />}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Qo&apos;shiq yoki video yuklash
+              </GlassButton>
+              <p className="mt-2 text-center text-[10px] text-[#A2A2B4]">
+                MP3, WAV, M4A, MP4 · 25 MB gacha
+              </p>
+            </div>
+          ) : (
+            <div className="mt-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2">
+                <span className="min-w-0 truncate font-mono text-[11px] text-[#E8E8F0]">
+                  {activeProject.audioName || 'Audio tayyor'}
+                </span>
+                <span className="shrink-0 font-mono text-[11px] text-[#A2A2B4] tabular-nums">
+                  {formatTimeShort(activeProject.duration)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="text-[11px] font-semibold text-[#FF8A99] hover:text-white"
+              >
+                Boshqa qo&apos;shiq tanlash
+              </button>
+            </div>
+          )}
+
+          {isTranscribing && (
+            <div className="mt-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] text-[#C9C9D4]">
+                <span className="truncate">{transcribeStage || 'Ishlanmoqda...'}</span>
+                {uploadPct !== null && <span className="font-mono tabular-nums">{uploadPct}%</span>}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#ff2b3d] to-[#ff8a99] transition-all"
+                  style={{width: `${uploadPct ?? 35}%`}}
+                />
+              </div>
+            </div>
+          )}
+
+          {hasAudio && (
+            <div className="mt-3 flex items-center gap-2">
+              <select
+                value={activeProject.language}
+                onChange={(e) =>
+                  updateActiveProject((prev) => ({
+                    ...prev,
+                    language: e.target.value as TranscriptionLang,
+                  }))
+                }
+                className="glass-input min-w-0 flex-1 rounded-lg px-2 py-2 text-[11px]"
+              >
+                {LANG_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value} className="bg-[#121218] text-white">
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              <GlassButton
+                size="md"
+                material="tinted"
+                className="shrink-0 bg-white/12 text-white"
+                disabled={isTranscribing}
+                icon={<Wand2 className="h-4 w-4" />}
+                onClick={handleTranscribe}
+              >
+                {isTranscribing ? 'Aniqlanmoqda...' : 'Whisper'}
+              </GlassButton>
+            </div>
+          )}
+
+          {transcribeError && (
+            <p className="mt-2 rounded-lg border border-[#EF3B4F]/45 bg-[#EF3B4F]/15 px-2.5 py-2 text-[11px] leading-relaxed text-[#FFC4CC]">
+              {transcribeError}
+            </p>
+          )}
+          {quota && (
+            <p className="mt-2 text-[10px] text-[#A2A2B4] tabular-nums">
+              Kunlik limit: {quota.unlimited ? 'Cheksiz' : `${quota.used}/${quota.limit}`}
+            </p>
+          )}
+        </section>
+
+        {/* STEP 2 — Lyrics text */}
+        <section className="glass-panel rounded-2xl p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold tracking-wide text-white">2 · Qo&apos;shiq matni</h3>
+            <span className="text-[10px] text-[#A2A2B4]">
+              {lyricsText.split('\n').filter((l) => l.trim()).length} qator
+            </span>
+          </div>
+          <textarea
+            value={lyricsText}
+            onChange={(e) => handleLyricsChange(e.target.value)}
+            rows={5}
+            spellCheck={false}
+            placeholder={'// friends since forever.\nhow.canWe.goBack(toBeingFriends);\nwhile (i.holdOn) { ... }'}
+            className="glass-input mt-2 w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
           />
-        </main>
+          <p className="mt-2 text-[10px] leading-relaxed text-[#A2A2B4]">
+            Har qator bitta satr. <span className="font-mono">//</span> bilan boshlasangiz izoh bo&apos;ladi.
+            Whisper bosilsa matn qo&apos;shiq vaqtiga sinxron yoziladi.
+          </p>
+        </section>
 
-        <RightInspector
-          fileName={activeProject.fileName}
-          settings={activeProject.settings}
-          bgImageUrl={bgImageUrl}
-          bgImageName={activeProject.bgImageName}
-          onUpdateSettings={handleUpdateSettings}
-          onUpdateFileName={(fileName) => updateActiveProject((prev) => ({...prev, fileName}))}
-          onUploadBgImage={handleUploadBgImage}
-          onRemoveBgImage={handleRemoveBgImage}
-        />
-      </div>
+        {/* STEP 3 — Template & style */}
+        <section className="glass-panel rounded-2xl p-4">
+          <h3 className="text-xs font-bold tracking-wide text-white">3 · Shablon va uslub</h3>
 
-      {/* Modals */}
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {TEMPLATES.map((tpl) => {
+              const active = settings.theme === tpl.id;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => handleTemplateChange(tpl.id)}
+                  className={`flex items-center gap-2 rounded-xl border p-2 text-left transition-all ${
+                    active
+                      ? 'border-[#ff2b3d] bg-[#ff2b3d]/12 shadow-[0_8px_24px_rgba(255,43,61,0.18)]'
+                      : 'border-white/10 bg-white/[0.04] hover:border-white/25'
+                  }`}
+                >
+                  <span className="block h-[58px] w-[33px] shrink-0 overflow-hidden rounded-md border border-white/10 bg-black">
+                    <TemplateThumb
+                      theme={tpl.id}
+                      mode={tpl.id === 'kod-sher' ? settings.templateMode : undefined}
+                    />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-[11px] font-bold text-white">{tpl.name}</span>
+                    <span className="block text-[9px] leading-tight text-[#A2A2B4]">{tpl.desc}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {isKodSher && (
+            <div className="mt-3 flex flex-col items-center gap-2">
+              <GlassTabs
+                aria-label="Rejim"
+                size="md"
+                value={settings.templateMode}
+                onValueChange={(v) => handleModeChange(v as TemplateMode)}
+                options={modeOptions}
+              />
+            </div>
+          )}
+
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <label className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px] text-[#D8D8E4]">
+              Asosiy rang
+              <input
+                type="color"
+                value={settings.accentColor}
+                onChange={(e) => handleUpdateSettings({accentColor: e.target.value})}
+                className="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px] text-[#D8D8E4]">
+              Ikkinchi rang
+              <input
+                type="color"
+                value={settings.argColor}
+                onChange={(e) => handleUpdateSettings({argColor: e.target.value})}
+                className="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+              />
+            </label>
+          </div>
+
+          <div className="mt-3 space-y-2">
+            <input
+              type="text"
+              value={settings.brandName}
+              onChange={(e) => handleUpdateSettings({brandName: e.target.value})}
+              placeholder="Brend nomi (masalan: MEZZANINE)"
+              className="glass-input w-full rounded-lg px-3 py-2 text-[11px]"
+            />
+            <input
+              type="text"
+              value={settings.tagline}
+              onChange={(e) => handleUpdateSettings({tagline: e.target.value})}
+              placeholder="Tagline"
+              className="glass-input w-full rounded-lg px-3 py-2 text-[11px]"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={settings.handle}
+                onChange={(e) => handleUpdateSettings({handle: e.target.value})}
+                placeholder="@handle"
+                className="glass-input w-full rounded-lg px-3 py-2 font-mono text-[11px]"
+              />
+              <input
+                type="text"
+                value={settings.songLine}
+                onChange={(e) => handleUpdateSettings({songLine: e.target.value})}
+                placeholder="Qo'shiq satri / nomi"
+                className="glass-input w-full rounded-lg px-3 py-2 text-[11px]"
+              />
+            </div>
+          </div>
+
+          <div className="mt-3 flex items-center gap-2">
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleUploadLogo(file);
+                e.target.value = '';
+              }}
+            />
+            <GlassButton
+              size="md"
+              material="tinted"
+              className="bg-white/12 text-white"
+              icon={<Upload className="h-4 w-4" />}
+              onClick={() => logoInputRef.current?.click()}
+            >
+              {activeProject.logoName ? 'Logoni almashtirish' : 'Logo yuklash'}
+            </GlassButton>
+            {activeProject.logoName && (
+              <button
+                type="button"
+                onClick={handleRemoveLogo}
+                className="text-[11px] text-[#A2A2B4] hover:text-[#FF5A6D]"
+              >
+                Olib tashlash
+              </button>
+            )}
+          </div>
+
+          <details className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3">
+            <summary className="cursor-pointer text-[11px] font-semibold text-[#C9C9D4]">
+              Qo&apos;shimcha sozlamalar
+            </summary>
+            <div className="mt-3 space-y-3">
+              <RangeSlider
+                value={settings.fontSize}
+                onChange={(v) => handleUpdateSettings({fontSize: Math.round(v)})}
+                min={24}
+                max={96}
+                step={1}
+                label="Shrift o'lchami"
+                size="sm"
+              />
+              <RangeSlider
+                value={settings.grainIntensity}
+                onChange={(v) => handleUpdateSettings({grainIntensity: Number(v.toFixed(2))})}
+                min={0}
+                max={1}
+                step={0.02}
+                label="Grain kuchi"
+                size="sm"
+              />
+              <RangeSlider
+                value={settings.glitchIntensity}
+                onChange={(v) => handleUpdateSettings({glitchIntensity: Number(v.toFixed(2))})}
+                min={0}
+                max={1}
+                step={0.02}
+                label="Glitch darajasi"
+                size="sm"
+              />
+              <RangeSlider
+                value={settings.glowIntensity}
+                onChange={(v) => handleUpdateSettings({glowIntensity: Number(v.toFixed(2))})}
+                min={0}
+                max={1}
+                step={0.02}
+                label="Glow kuchi"
+                size="sm"
+              />
+              <Switch
+                checked={settings.showLineNumbers}
+                onChange={(v) => handleUpdateSettings({showLineNumbers: v})}
+                label="Qator raqamlari"
+                size="md"
+              />
+            </div>
+          </details>
+        </section>
+
+        {/* STEP 4 — Create video */}
+        <section className="glass-panel rounded-2xl p-4">
+          <h3 className="text-xs font-bold tracking-wide text-white">4 · Video yaratish</h3>
+          <p className="mt-1 text-[10px] leading-relaxed text-[#A2A2B4]">
+            1080×1920 · 30fps · H.264 · qo&apos;shiq bilan (-14 LUFS, 1s fade out) · 50 MB gacha
+          </p>
+          <div className="mt-3">
+            <GlassButton
+              material="tinted"
+              size="lg"
+              className="w-full bg-[#ff2b3d] text-white"
+              icon={<Video className="h-4 w-4" />}
+              disabled={activeProject.lines.length === 0 && !hasAudio}
+              onClick={() => {
+                if (isPlaying) handleTogglePlay();
+                triggerHaptic('medium');
+                setExportOpen(true);
+              }}
+            >
+              Video yaratish
+            </GlassButton>
+          </div>
+          {activeProject.lines.length === 0 && (
+            <p className="mt-2 text-[10px] text-[#E9C46A]">
+              Avval qo&apos;shiq matnini kiriting yoki Whisper bilan aniqlang.
+            </p>
+          )}
+        </section>
+      </main>
+
       <ExportModal
         open={exportOpen}
         project={activeProject}
         audioUrl={audioUrl}
         bgImageElement={bgImageElement}
+        logoImage={logoImage}
         telegramInitData={tgState.initData}
         isTelegramMiniApp={tgState.isMiniApp}
         serverStatus={serverStatus}
@@ -890,61 +1181,11 @@ export default function App() {
         open={adminOpen}
         adminToken={adminToken}
         telegramInitData={tgState.initData}
-        onAuthenticated={(token) => {
-          setAdminToken(token);
-        }}
-        onLogout={() => {
-          setAdminToken(null);
-        }}
+        onAuthenticated={(token) => setAdminToken(token)}
+        onLogout={() => setAdminToken(null)}
         onSettingsChanged={refreshQuota}
         onClose={() => setAdminOpen(false)}
       />
-
-      <ManualLyricsModal
-        open={manualOpen}
-        onClose={() => setManualOpen(false)}
-        onApply={handleApplyManualLyrics}
-      />
-
-      {guideOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md">
-          <div className="glass-modal w-full max-w-lg rounded-2xl">
-            <div className="flex items-center justify-between border-b border-white/12 px-5 py-4">
-              <h2 className="text-base font-semibold text-[#F5F5FA]">
-                Telegram Mini App va Vercel sozlash
-              </h2>
-              <button
-                type="button"
-                onClick={() => setGuideOpen(false)}
-                aria-label="Yopish"
-                className="glass-btn rounded-lg p-1.5"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-3 p-5 text-xs leading-relaxed text-[#D8D8E4]">
-              <p>
-                <strong className="text-white">1. Vercel Environment Variables:</strong> Vercel loyihangizga{' '}
-                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">GROQ_API_KEY</code>,{' '}
-                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">TELEGRAM_BOT_TOKEN</code>,{' '}
-                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">TELEGRAM_MINI_APP_URL</code>,{' '}
-                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">TELEGRAM_ADMIN_ID</code> va{' '}
-                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">ADMIN_PASSWORD</code> kiriting.
-              </p>
-              <p>
-                <strong className="text-white">2. Vercel Blob ulash:</strong> Vercel Dashboard → <strong>Storage → Create Database → Blob</strong> tanlang. Vercel avtomatik{' '}
-                <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">BLOB_READ_WRITE_TOKEN</code> qo&apos;shadi.
-              </p>
-              <p>
-                <strong className="text-white">3. Bot Webhook (1 bosish):</strong> Yuqoridagi <strong>Admin → Bot va Limit</strong> bo&apos;limiga kirib, Vercel HTTPS manzilingizni yozing va <strong>Webhookni ulash</strong> tugmasini bosing. Shunda bot ko&apos;k/yashil tugmali panel bilan ishga tushadi!
-              </p>
-              <p>
-                <strong className="text-white">4. @BotFather Mini App:</strong> <code className="rounded bg-black/40 px-1 py-0.5 font-mono text-[11px]">/mybots</code> → botingiz → <strong>Bot Settings → Menu Button → Configure menu button</strong> → Vercel HTTPS manzilingizni kiriting.
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

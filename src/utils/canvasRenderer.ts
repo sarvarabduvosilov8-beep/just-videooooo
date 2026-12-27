@@ -1,5 +1,6 @@
 import type {AspectRatio, LyricLine, TokenRole, VisualSettings} from '../types';
 import {buildRenderPieces, type RenderPiece} from './formatter';
+import {isCodeTemplateTheme, renderCodeTemplateFrame} from './templateRenderer';
 
 export interface CameraState {
   x: number;
@@ -398,10 +399,31 @@ export interface RenderFrameParams {
   camera: CameraState;
   snapCamera?: boolean;
   bgImage?: HTMLImageElement | null;
+  logoImage?: HTMLImageElement | null;
 }
 
 export function renderKineticFrame(params: RenderFrameParams): void {
-  const {ctx, width, height, time, dt, fileName, lines, settings, camera, snapCamera, bgImage} = params;
+  const {ctx, width, height, time, dt, fileName, lines, settings, camera, snapCamera, bgImage, logoImage} = params;
+  if (isCodeTemplateTheme(settings.theme)) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none';
+    renderCodeTemplateFrame({
+      ctx,
+      width,
+      height,
+      time,
+      dt,
+      duration: params.duration,
+      lines,
+      settings,
+      logoImage,
+    });
+    ctx.restore();
+    return;
+  }
   const accent = hexToRgb(settings.accentColor);
   const minDim = Math.min(width, height);
   const scale = minDim / 720;

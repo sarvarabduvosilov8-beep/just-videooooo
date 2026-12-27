@@ -1,4 +1,6 @@
-export type ThemeMode = 'js-code' | 'visual-code' | 'terminal';
+export type ThemeMode = 'js-code' | 'visual-code' | 'terminal' | 'kod-sher' | 'editor' | 'neon-terminal';
+
+export type TemplateMode = 'slow' | 'fast';
 
 export type AspectRatio = '9:16' | '16:9' | '1:1';
 
@@ -51,6 +53,14 @@ export interface VisualSettings {
   bgImageScale: number; // 1.0 to 1.35 zoom
   bgImageKenBurns: boolean;
   bgFrameOpacity: number; // 0.35 to 1.0 translucency for VSCode/Terminal windows over photo
+  /** «Kod-She'r» pacing: 45s poetic ("slow") or 33s kinetic ("fast") */
+  templateMode: TemplateMode;
+  /** 0 to 1 glitch frequency/intensity for code templates */
+  glitchIntensity: number;
+  brandName: string;
+  tagline: string;
+  handle: string;
+  songLine: string;
 }
 
 export interface ProjectData {
@@ -62,6 +72,8 @@ export interface ProjectData {
   audioMimeType?: string;
   bgImageSourceType?: 'indexeddb' | 'none';
   bgImageName?: string;
+  logoSourceType?: 'indexeddb' | 'none';
+  logoName?: string;
   duration: number;
   language: TranscriptionLang;
   lines: LyricLine[];
@@ -112,6 +124,11 @@ export interface ServerStatus {
   miniAppUrl?: string;
   maxUploadBytes: number;
   model: string;
+  templateDefaults?: {
+    fontSize: number;
+    grain: number;
+    glitch: number;
+  };
 }
 
 export interface QuotaSnapshot {
@@ -158,7 +175,12 @@ export interface AdminEventRow {
 export interface AdminStatsPayload {
   storageBackend: 'vercel-blob' | 'local-file';
   today: string;
-  settings: {dailyLimit: number};
+  settings: {
+    dailyLimit: number;
+    templateFontSize?: number;
+    templateGrain?: number;
+    templateGlitch?: number;
+  };
   totals: {
     users: number;
     activeToday: number;

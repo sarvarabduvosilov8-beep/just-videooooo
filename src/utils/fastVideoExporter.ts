@@ -1,5 +1,6 @@
 import {ArrayBufferTarget, Muxer} from 'mp4-muxer';
 import type {ExportFps, ExportResolution, ProjectData} from '../types';
+import {masterAudioBuffer} from './audioMaster';
 import {createCameraState, renderKineticFrame} from './canvasRenderer';
 
 export interface FastExportOptions {
@@ -11,7 +12,8 @@ export interface FastExportOptions {
   fps: ExportFps;
   project: ProjectData;
   audioUrl: string | null;
-  bgImage: HTMLImageElement | null;
+  bgImage?: HTMLImageElement | null;
+  logoImage?: HTMLImageElement | null;
   baseFileName: string;
   isCancelled: () => boolean;
   onProgress: (pct: number, status: string) => void;
@@ -30,6 +32,16 @@ export function getRecommendedBitrate(resolution: ExportResolution, fps: ExportF
   const base = resolution === '2k' ? 6_000_000 : resolution === '1080p' ? 3_600_000 : 2_000_000;
   const fpsMult = fps === 120 ? 1.85 : fps === 60 ? 1.4 : 1;
   return Math.round(base * fpsMult);
+}
+
+/** Caps the video bitrate so the final MP4 stays under ~48 MB (50 MB limit). */
+export function getCappedBitrate(resolution: ExportResolution, fps: ExportFps, durationSec: number): number {
+  const recommended = getRecommendedBitrate(resolution, fps);
+  const audioBitrate = 128_000;
+  const maxTotalBits = 46 * 1024 * 1024 * 8;
+  const safeDur = Math.max(3, durationSec || 30);
+  const cap = Math.max(600_000, Math.floor((maxTotalBits - audioBitrate * safeDur) / safeDur));
+  return Math.min(recommended, cap);
 }
 
 function getAudioCtxCtor(): typeof AudioContext | null {
@@ -145,6 +157,7 @@ export async function exportVideoWithWebCodecs(
     project,
     audioUrl,
     bgImage,
+    logoImage,
     baseFileName,
     isCancelled,
     onProgress,
@@ -153,7 +166,7 @@ export async function exportVideoWithWebCodecs(
   // Ensure even dimensions required by H.264 encoders
   const safeW = width % 2 === 0 ? width : width - 1;
   const safeH = height % 2 === 0 ? height : height - 1;
-  const bitrate = getRecommendedBitrate(resolution, fps);
+  const bitrate = getCappedBitrate(resolution, fps, duration);
 
   const videoConfig = await pickSupportedVideoConfig(safeW, safeH, fps, bitrate);
   if (!videoConfig) return null;
@@ -161,38 +174,47 @@ export async function exportVideoWithWebCodecs(
   // Optional audio decoding + WebCodecs AAC support check
   let decodedAudio: AudioBuffer | null = null;
   let audioConfig: AudioEncoderConfig | null = null;
+  let audioDecodeError: string | null = null;
 
   if (audioUrl) {
     try {
-      onProgress(2, 'Audio tayyorlanmoqda...');
+      onProgress(2, 'Qo\'shiq tayyorlanmoqda...');
       const res = await fetch(audioUrl);
-      if (res.ok) {
-        const rawBuf = await res.arrayBuffer();
-        const Ctor = getAudioCtxCtor();
-        if (Ctor) {
-          const tempCtx = new Ctor();
-          try {
-            decodedAudio = await tempCtx.decodeAudioData(rawBuf.slice(0));
-          } finally {
-            tempCtx.close().catch(() => {});
-          }
-          if (decodedAudio) {
-            audioConfig = await pickSupportedAudioConfig(
-              decodedAudio.sampleRate,
-              decodedAudio.numberOfChannels
-            );
-            // If browser has audio track but lacks AAC AudioEncoder, fall back to MediaRecorder so audio is preserved!
-            if (!audioConfig) {
-              return null;
-            }
+      if (!res.ok) throw new Error('Audio faylni oqib bo\'lmadi.');
+      const rawBuf = await res.arrayBuffer();
+      const Ctor = getAudioCtxCtor();
+      if (Ctor) {
+        const tempCtx = new Ctor();
+        try {
+          decodedAudio = await tempCtx.decodeAudioData(rawBuf.slice(0));
+        } finally {
+          tempCtx.close().catch(() => {});
+        }
+        if (decodedAudio) {
+          // -14 LUFS normalization + 1s fade-out before encoding
+          masterAudioBuffer(decodedAudio);
+          audioConfig = await pickSupportedAudioConfig(
+            decodedAudio.sampleRate,
+            decodedAudio.numberOfChannels
+          );
+          // If browser has audio track but lacks AAC AudioEncoder, fall back to MediaRecorder so audio is preserved!
+          if (!audioConfig) {
+            return null;
           }
         }
       }
-    } catch {
-      // Proceed video-only if audio decode fails
+    } catch (err) {
+      // Proceed video-only only if there truly is no usable audio file
+      audioDecodeError = err instanceof Error ? err.message : 'Audio oqilmadi.';
       decodedAudio = null;
       audioConfig = null;
     }
+  }
+
+  if (audioUrl && !decodedAudio) {
+    throw new Error(
+      'Qo\'shiqni o\'qib bo\'lmadi' + (audioDecodeError ? `: ${audioDecodeError}` : '.') + ' Boshqa formatda (MP3/M4A) yuklab ko\'ring.'
+    );
   }
 
   if (isCancelled()) return null;
@@ -322,6 +344,7 @@ export async function exportVideoWithWebCodecs(
         camera,
         snapCamera: i === 0,
         bgImage,
+        logoImage,
       });
 
       const timestampUs = Math.round(i * frameDurationUs);

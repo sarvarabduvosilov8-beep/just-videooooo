@@ -76,6 +76,9 @@ export function AdminPanelModal({
   const [eventFilter, setEventFilter] = useState<'all' | AdminEventRow['type']>('all');
 
   const [limitInput, setLimitInput] = useState('5');
+  const [tplFontInput, setTplFontInput] = useState('44');
+  const [tplGrainInput, setTplGrainInput] = useState('0.2');
+  const [tplGlitchInput, setTplGlitchInput] = useState('0.55');
   const [webhookBaseUrl, setWebhookBaseUrl] = useState('');
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
@@ -99,6 +102,15 @@ export function AdminPanelModal({
         const data = parsed.data;
         setStats(data);
         setLimitInput(String(data.settings.dailyLimit));
+        if (typeof data.settings.templateFontSize === 'number') {
+          setTplFontInput(String(data.settings.templateFontSize));
+        }
+        if (typeof data.settings.templateGrain === 'number') {
+          setTplGrainInput(String(data.settings.templateGrain));
+        }
+        if (typeof data.settings.templateGlitch === 'number') {
+          setTplGlitchInput(String(data.settings.templateGlitch));
+        }
         if (!webhookBaseUrl) {
           setWebhookBaseUrl(data.miniAppUrl || window.location.origin);
         }
@@ -255,6 +267,41 @@ export function AdminPanelModal({
       const parsed = await readJsonSafe<{error?: string}>(res);
       if (!parsed.ok) throw new Error(parsed.error || 'Saqlashda xatolik.');
       setActionMsg(`Kunlik limit ${val} taga o'zgartirildi.`);
+      onSettingsChanged();
+      loadStats(adminToken);
+    } catch (err: unknown) {
+      setActionMsg(err instanceof Error ? err.message : 'Xatolik.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleSaveTemplateSettings = async () => {
+    if (!adminToken) return;
+    setActionLoading(true);
+    setActionMsg(null);
+    try {
+      const fontSize = Math.max(20, Math.min(120, Math.round(Number(tplFontInput) || 44)));
+      const grain = Math.max(0, Math.min(1, Number(tplGrainInput) || 0));
+      const glitch = Math.max(0, Math.min(1, Number(tplGlitchInput) || 0));
+      setTplFontInput(String(fontSize));
+      setTplGrainInput(String(grain));
+      setTplGlitchInput(String(glitch));
+      const res = await fetch('/api/admin/settings', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          templateFontSize: fontSize,
+          templateGrain: grain,
+          templateGlitch: glitch,
+        }),
+      });
+      const parsed = await readJsonSafe<{error?: string}>(res);
+      if (!parsed.ok) throw new Error(parsed.error || 'Saqlashda xatolik.');
+      setActionMsg('Shablon sozlamalari saqlandi.');
       onSettingsChanged();
       loadStats(adminToken);
     } catch (err: unknown) {
@@ -986,6 +1033,62 @@ export function AdminPanelModal({
                                 ))}
                               </div>
                             </div>
+                          </div>
+
+                          {/* Template defaults: font size, grain, glitch */}
+                          <div className="rounded-xl border border-white/12 bg-white/[0.03] p-4">
+                            <h3 className="text-xs font-semibold text-white">
+                              Kod shablonlari (Kod-She&apos;r · Editor · Neon Terminal)
+                            </h3>
+                            <p className="mt-1 text-[11px] text-[#A2A2B4]">
+                              Yangi loyihalar uchun standart shrift o&apos;lchami, grain va glitch kuchi.
+                            </p>
+                            <div className="mt-3 grid grid-cols-3 gap-2">
+                              <label className="block text-[10px] text-[#A2A2B4]">
+                                Shrift ({'\u0020'}
+                                <input
+                                  type="number"
+                                  min={20}
+                                  max={120}
+                                  value={tplFontInput}
+                                  onChange={(e) => setTplFontInput(e.target.value)}
+                                  className="glass-input mt-1 w-full rounded-lg px-2 py-2 font-mono text-xs tabular-nums"
+                                />
+                                )
+                              </label>
+                              <label className="block text-[10px] text-[#A2A2B4]">
+                                Grain 0–1
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={1}
+                                  step={0.05}
+                                  value={tplGrainInput}
+                                  onChange={(e) => setTplGrainInput(e.target.value)}
+                                  className="glass-input mt-1 w-full rounded-lg px-2 py-2 font-mono text-xs tabular-nums"
+                                />
+                              </label>
+                              <label className="block text-[10px] text-[#A2A2B4]">
+                                Glitch 0–1
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={1}
+                                  step={0.05}
+                                  value={tplGlitchInput}
+                                  onChange={(e) => setTplGlitchInput(e.target.value)}
+                                  className="glass-input mt-1 w-full rounded-lg px-2 py-2 font-mono text-xs tabular-nums"
+                                />
+                              </label>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={actionLoading}
+                              onClick={() => handleSaveTemplateSettings()}
+                              className="glass-btn-primary mt-3 rounded-lg px-4 py-2 text-xs font-semibold"
+                            >
+                              Saqlash
+                            </button>
                           </div>
 
                           {/* Webhook */}

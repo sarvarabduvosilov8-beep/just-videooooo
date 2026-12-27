@@ -43,6 +43,9 @@ export interface AdminCredential {
 
 export interface AppSettings {
   dailyLimit: number;
+  templateFontSize: number;
+  templateGrain: number;
+  templateGlitch: number;
 }
 
 export interface AppStore {
@@ -80,6 +83,9 @@ function createDefaultStore(): AppStore {
     version: 1,
     settings: {
       dailyLimit: 5,
+      templateFontSize: 44,
+      templateGrain: 0.2,
+      templateGlitch: 0.55,
     },
     adminCredential: null,
     users: {},
