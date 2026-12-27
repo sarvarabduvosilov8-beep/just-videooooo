@@ -358,7 +358,7 @@ export async function exportVideoWithWebCodecs(
           }
         }
         try {
-          muxer.addAudioChunk(chunk, fixedMeta);
+          muxer.addAudioChunk(chunk, fixedMeta as Parameters<typeof muxer.addAudioChunk>[1]);
         } catch {
           // ignore single bad chunk
         }
