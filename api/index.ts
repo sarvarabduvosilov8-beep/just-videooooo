@@ -1,5 +1,5 @@
 import express from 'express';
-import {attachApiRoutes} from '../server/apiApp.js';
+import {attachApiRoutes} from '../server/apiApp.ts';
 
 const app = express();
 attachApiRoutes(app);

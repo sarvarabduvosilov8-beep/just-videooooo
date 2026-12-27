@@ -1,8 +1,26 @@
 import {useEffect, useRef, useState} from 'react';
-import {CheckCircle2, Download, FileCode, FileText, Loader2, Send, Video, X} from 'lucide-react';
-import type {ExportQuality, ProjectData, QuotaSnapshot, ServerStatus} from '../types';
+import {
+  CheckCircle2,
+  Download,
+  FileCode,
+  FileText,
+  Loader2,
+  Send,
+  Share2,
+  Video,
+  X,
+  Zap,
+} from 'lucide-react';
+import type {
+  ExportFps,
+  ExportResolution,
+  ProjectData,
+  QuotaSnapshot,
+  ServerStatus,
+} from '../types';
 import {createCameraState, getCanvasDimensions, renderKineticFrame} from '../utils/canvasRenderer';
 import {getOrCreateClientId} from '../utils/clientId';
+import {exportVideoWithWebCodecs, getRecommendedBitrate} from '../utils/fastVideoExporter';
 import {exportLinesToSrt, exportLinesToVtt, formatTimeShort} from '../utils/formatter';
 import {readJsonSafe} from '../utils/safeFetch';
 import {triggerHaptic} from '../utils/telegram';
@@ -21,38 +39,85 @@ interface ExportModalProps {
   onClose: () => void;
 }
 
+const RESOLUTION_OPTIONS: Array<{id: ExportResolution; label: string; sub: string}> = [
+  {id: '720p', label: '720p HD', sub: 'Tez · Ixcham'},
+  {id: '1080p', label: '1080p Full HD', sub: 'Tavsiya'},
+  {id: '2k', label: '2K QHD', sub: 'Yuqori tiniqlik'},
+];
+
+const FPS_OPTIONS: Array<{value: ExportFps; label: string; sub: string}> = [
+  {value: 30, label: '30 fps', sub: 'Standart'},
+  {value: 60, label: '60 fps', sub: 'Silliq'},
+  {value: 120, label: '120 fps', sub: 'Ultra silliq'},
+];
+
 function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function getAudioCtxCtor(): typeof AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    window.AudioContext ||
+    (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext ||
+    null
+  );
 }
 
 function pickBestVideoMime(): {mimeType: string; ext: 'mp4' | 'webm'} {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
     return {mimeType: '', ext: 'mp4'};
   }
-  const candidates: Array<{mime: string; ext: 'mp4' | 'webm'}> = [
-    {mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4'},
-    {mime: 'video/mp4', ext: 'mp4'},
-    {mime: 'video/webm;codecs=vp9,opus', ext: 'webm'},
-    {mime: 'video/webm;codecs=vp8,opus', ext: 'webm'},
-    {mime: 'video/webm', ext: 'webm'},
-  ];
+  const isAppleMobile =
+    typeof navigator !== 'undefined' &&
+    (/iP(hone|ad|od)/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+  const candidates: Array<{mime: string; ext: 'mp4' | 'webm'}> = isAppleMobile
+    ? [
+        {mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4'},
+        {mime: 'video/mp4', ext: 'mp4'},
+        {mime: 'video/webm;codecs=vp8,opus', ext: 'webm'},
+        {mime: 'video/webm', ext: 'webm'},
+      ]
+    : [
+        {mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4'},
+        {mime: 'video/webm;codecs=vp9,opus', ext: 'webm'},
+        {mime: 'video/webm;codecs=vp8,opus', ext: 'webm'},
+        {mime: 'video/mp4', ext: 'mp4'},
+        {mime: 'video/webm', ext: 'webm'},
+      ];
+
   for (const c of candidates) {
     try {
       if (MediaRecorder.isTypeSupported(c.mime)) {
         return {mimeType: c.mime, ext: c.ext};
       }
     } catch {
-      // ignore invalid codec check on older Safari
+      // ignore invalid codec check
     }
   }
-  return {mimeType: '', ext: 'webm'};
+  return {mimeType: '', ext: isAppleMobile ? 'mp4' : 'webm'};
+}
+
+function canShareFile(blob: Blob | null, fileName: string): boolean {
+  if (!blob || typeof navigator === 'undefined' || typeof navigator.canShare !== 'function') {
+    return false;
+  }
+  try {
+    const file = new File([blob], fileName, {type: blob.type || 'video/mp4'});
+    return navigator.canShare({files: [file]});
+  } catch {
+    return false;
+  }
 }
 
 export function ExportModal({
@@ -68,28 +133,35 @@ export function ExportModal({
   onQuotaUpdated,
   onClose,
 }: ExportModalProps) {
-  const [quality, setQuality] = useState<ExportQuality>({
-    id: '720p',
-    label: '720p HD',
-    fps: 30,
-  });
+  const [resolution, setResolution] = useState<ExportResolution>('1080p');
+  const [fps, setFps] = useState<ExportFps>(60);
   const [isExporting, setIsExporting] = useState(false);
   const [isSendingTg, setIsSendingTg] = useState(false);
   const [tgSentOk, setTgSentOk] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
+  const [engineMeta, setEngineMeta] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedBlob, setCompletedBlob] = useState<Blob | null>(null);
   const [completedUrl, setCompletedUrl] = useState<string | null>(null);
   const [completedName, setCompletedName] = useState<string>('');
 
+  const exportCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cancelRef = useRef(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef(0);
+  const completedUrlRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    completedUrlRef.current = completedUrl;
+  }, [completedUrl]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       cancelRef.current = true;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (recorderRef.current && recorderRef.current.state !== 'inactive') {
@@ -101,10 +173,14 @@ export function ExportModal({
       }
       if (audioCtxRef.current) {
         audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
       }
-      if (completedUrl) URL.revokeObjectURL(completedUrl);
+      if (completedUrlRef.current) {
+        URL.revokeObjectURL(completedUrlRef.current);
+        completedUrlRef.current = null;
+      }
     };
-  }, [completedUrl]);
+  }, []);
 
   if (!open) return null;
 
@@ -121,7 +197,48 @@ export function ExportModal({
       : lastEnd + (project.settings.outroEnabled ? project.settings.outroDuration + 2 : 1)
   );
 
-  const dims = getCanvasDimensions(project.settings.aspectRatio, quality.id);
+  const dims = getCanvasDimensions(project.settings.aspectRatio, resolution);
+  const estBitrate = getRecommendedBitrate(resolution, fps);
+  const estSizeMb = ((estBitrate / 8) * computedDuration / (1024 * 1024)).toFixed(1);
+
+  const buildAuthHeaders = (): Record<string, string> => {
+    const h: Record<string, string> = {'x-client-id': getOrCreateClientId()};
+    if (telegramInitData) h['x-telegram-init-data'] = telegramInitData;
+    if (adminToken) h.Authorization = `Bearer ${adminToken}`;
+    return h;
+  };
+
+  const replaceCompletedUrl = (blob: Blob | null, outName: string) => {
+    if (completedUrlRef.current) {
+      URL.revokeObjectURL(completedUrlRef.current);
+      completedUrlRef.current = null;
+    }
+    if (!blob) {
+      setCompletedBlob(null);
+      setCompletedUrl(null);
+      setCompletedName('');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    completedUrlRef.current = url;
+    setCompletedBlob(blob);
+    setCompletedUrl(url);
+    setCompletedName(outName);
+  };
+
+  const unlockAudioContext = (): AudioContext | null => {
+    const Ctor = getAudioCtxCtor();
+    if (!Ctor) return null;
+    try {
+      const ctx = new Ctor();
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      return ctx;
+    } catch {
+      return null;
+    }
+  };
 
   const handleDownloadSrt = () => {
     const content = exportLinesToSrt(project.lines);
@@ -156,53 +273,123 @@ export function ExportModal({
     }
   };
 
-  const recordVideoBlob = async (): Promise<{blob: Blob; fileName: string} | null> => {
+  const recordVideoBlob = async (
+    preUnlockedAudioCtx: AudioContext | null
+  ): Promise<{blob: Blob; fileName: string} | null> => {
     setErrorMsg(null);
     setTgSentOk(false);
+    setEngineMeta(null);
+    replaceCompletedUrl(null, '');
     cancelRef.current = false;
     setIsExporting(true);
     setProgress(0);
-    setStatusMsg('Video oqimi tayyorlanmoqda...');
+    setStatusMsg('Tezkor render tayyorlanmoqda...');
+
+    let activeAudioCtx: AudioContext | null = preUnlockedAudioCtx;
+    let audioSource: AudioBufferSourceNode | null = null;
+    let mediaStream: MediaStream | null = null;
 
     try {
-      const canvas = document.createElement('canvas');
+      const canvas = exportCanvasRef.current;
+      if (!canvas) {
+        throw new Error("Eksport ekrani tayyor emas. Qaytadan urinib ko'ring.");
+      }
+
+      // 1) Try ULTRA-FAST offline WebCodecs + MP4 Muxer engine first (3x-15x faster than real-time, true 30/60/120fps)
+      const fastResult = await exportVideoWithWebCodecs({
+        canvas,
+        width: dims.width,
+        height: dims.height,
+        duration: computedDuration,
+        resolution,
+        fps,
+        project,
+        audioUrl,
+        bgImage: bgImageElement,
+        baseFileName: baseName,
+        isCancelled: () => cancelRef.current || !isMountedRef.current,
+        onProgress: (pct, status) => {
+          setProgress(pct);
+          setStatusMsg(status);
+        },
+      });
+
+      if (cancelRef.current) return null;
+
+      if (fastResult) {
+        if (activeAudioCtx) {
+          activeAudioCtx.close().catch(() => {});
+          if (audioCtxRef.current === activeAudioCtx) audioCtxRef.current = null;
+          activeAudioCtx = null;
+        }
+        replaceCompletedUrl(fastResult.blob, fastResult.fileName);
+        setProgress(100);
+        setEngineMeta(
+          `${fastResult.renderSeconds} s · ${fastResult.totalFrames} kadr · ${fastResult.effectiveFps} kadr/s (WebCodecs MP4)`
+        );
+        return {blob: fastResult.blob, fileName: fastResult.fileName};
+      }
+
+      // 2) Seamless universal fallback: DOM-mounted Canvas + MediaRecorder (iOS Safari / legacy WebViews)
+      const fallbackStart = performance.now();
+      setStatusMsg('Standart rejimda yozilmoqda...');
       canvas.width = dims.width;
       canvas.height = dims.height;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error("Canvas kontekstini ochib bo'lmadi.");
 
       if (typeof canvas.captureStream !== 'function') {
-        throw new Error("Bu brauzerda video yozish (captureStream) qo'llab-quvvatlanmaydi. Safari/Chrome oxirgi versiyasidan foydalaning.");
+        throw new Error(
+          "Bu brauzerda video yozish (captureStream) qo'llab-quvvatlanmaydi. Safari yoki Chrome oxirgi versiyasidan foydalaning."
+        );
       }
       if (typeof MediaRecorder === 'undefined') {
-        throw new Error("Bu brauzerda MediaRecorder mavjud emas. Yangiroq brauzer yoki Telegram ilovasidan foydalaning.");
+        throw new Error(
+          "Bu brauzerda video yozish (MediaRecorder) mavjud emas. Chrome yoki Safari'da ochib urinib ko'ring."
+        );
       }
 
-      const canvasStream = canvas.captureStream(quality.fps);
-      const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+      const camera = createCameraState();
+      renderKineticFrame({
+        ctx,
+        width: canvas.width,
+        height: canvas.height,
+        time: 0,
+        dt: 0.016,
+        duration: computedDuration,
+        fileName: project.fileName,
+        lines: project.lines,
+        settings: project.settings,
+        camera,
+        snapCamera: true,
+        bgImage: bgImageElement,
+      });
 
-      let audioCtx: AudioContext | null = null;
-      let audioSource: AudioBufferSourceNode | null = null;
+      // MediaRecorder fallback caps captureStream at 60fps for browser stability
+      const streamFps = Math.min(60, fps);
+      const canvasStream = canvas.captureStream(streamFps);
+      const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+      if (tracks.length === 0) throw new Error("Video oqimi yaratib bo'lmadi.");
 
       if (audioUrl) {
-        setStatusMsg('Audio yuklanmoqda...');
+        setStatusMsg('Audio ulanmoqda...');
         try {
           const response = await fetch(audioUrl);
           if (!response.ok) throw new Error('Audio fetch failed');
           const arrayBuf = await response.arrayBuffer();
-          const AudioCtxCtor =
-            window.AudioContext ||
-            (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
-          if (!AudioCtxCtor) throw new Error('AudioContext unavailable');
-          audioCtx = new AudioCtxCtor();
-          audioCtxRef.current = audioCtx;
-          const decoded = await audioCtx.decodeAudioData(arrayBuf.slice(0));
-          const dest = audioCtx.createMediaStreamDestination();
-          audioSource = audioCtx.createBufferSource();
+          if (!activeAudioCtx) activeAudioCtx = unlockAudioContext();
+          if (!activeAudioCtx) throw new Error('AudioContext unavailable');
+          audioCtxRef.current = activeAudioCtx;
+
+          const decoded = await activeAudioCtx.decodeAudioData(arrayBuf.slice(0));
+          const dest = activeAudioCtx.createMediaStreamDestination();
+          audioSource = activeAudioCtx.createBufferSource();
           audioSource.buffer = decoded;
           audioSource.connect(dest);
           const audioTrack = dest.stream.getAudioTracks()[0];
-          if (audioTrack) tracks.push(audioTrack);
+          if (audioTrack && audioTrack.readyState === 'live') {
+            tracks.push(audioTrack);
+          }
         } catch {
           setStatusMsg("Audio qo'shilmadi — faqat video yozilmoqda...");
         }
@@ -211,54 +398,103 @@ export function ExportModal({
       if (cancelRef.current) return null;
 
       const preferred = pickBestVideoMime();
-      const combinedStream = new MediaStream(tracks);
-      const bitRate = quality.id === '1080p' ? 7_500_000 : 4_200_000;
+      mediaStream = new MediaStream(tracks);
+
       let recorder: MediaRecorder;
       try {
         recorder = preferred.mimeType
-          ? new MediaRecorder(combinedStream, {
+          ? new MediaRecorder(mediaStream, {
               mimeType: preferred.mimeType,
-              videoBitsPerSecond: bitRate,
+              videoBitsPerSecond: estBitrate,
             })
-          : new MediaRecorder(combinedStream);
+          : new MediaRecorder(mediaStream);
       } catch {
-        // Fallback for iOS Safari WebView when explicit mimeType string is rejected
-        recorder = new MediaRecorder(combinedStream);
+        try {
+          recorder = preferred.mimeType
+            ? new MediaRecorder(mediaStream, {mimeType: preferred.mimeType})
+            : new MediaRecorder(mediaStream);
+        } catch {
+          recorder = new MediaRecorder(mediaStream);
+        }
       }
       recorderRef.current = recorder;
 
       const actualMime = (recorder.mimeType || preferred.mimeType || 'video/mp4').toLowerCase();
-      const ext: 'mp4' | 'webm' = actualMime.includes('mp4') ? 'mp4' : 'webm';
-      const blobType = recorder.mimeType || preferred.mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm');
+      const ext: 'mp4' | 'webm' = actualMime.includes('webm') ? 'webm' : 'mp4';
+      const blobType =
+        recorder.mimeType || preferred.mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm');
 
       const chunks: BlobPart[] = [];
+      let recorderError: string | null = null;
+
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
+      recorder.onerror = (ev) => {
+        const errObj = (ev as Event & {error?: Error}).error;
+        recorderError = errObj?.message || 'Video yozishda brauzer xatoligi.';
+      };
 
-      const donePromise = new Promise<Blob>((resolve) => {
-        recorder.onstop = () => {
-          resolve(new Blob(chunks, {type: blobType}));
+      const donePromise = new Promise<Blob>((resolve, reject) => {
+        let settled = false;
+        const finish = (blob: Blob) => {
+          if (settled) return;
+          settled = true;
+          resolve(blob);
         };
+        const fail = (msg: string) => {
+          if (settled) return;
+          settled = true;
+          reject(new Error(msg));
+        };
+
+        recorder.onstop = () => {
+          if (recorderError && chunks.length === 0) {
+            fail(recorderError);
+            return;
+          }
+          finish(new Blob(chunks, {type: blobType}));
+        };
+
+        const maxWaitMs = Math.max(20_000, Math.round(computedDuration * 1500) + 12_000);
+        setTimeout(() => {
+          if (!settled) {
+            if (chunks.length > 0) {
+              finish(new Blob(chunks, {type: blobType}));
+            } else {
+              fail("Video yozish vaqti tugadi. Chrome yoki Safari'da qayta urinib ko'ring.");
+            }
+          }
+        }, maxWaitMs);
       });
 
-      const camera = createCameraState();
-      recorder.start(250);
+      if (ext === 'webm') {
+        recorder.start(500);
+      } else {
+        recorder.start();
+      }
 
-      if (audioSource && audioCtx) {
-        if (audioCtx.state === 'suspended') {
-          await audioCtx.resume();
+      if (audioSource && activeAudioCtx) {
+        try {
+          if (activeAudioCtx.state === 'suspended') {
+            await Promise.race([
+              activeAudioCtx.resume(),
+              new Promise((r) => setTimeout(r, 800)),
+            ]);
+          }
+          audioSource.start(0);
+        } catch {
+          // continue video recording
         }
-        audioSource.start(0);
       }
 
       const startWall = performance.now();
       let lastWall = startWall;
-      setStatusMsg('Kadrlar yozilmoqda...');
+      setStatusMsg(`Yozilmoqda (${resolution.toUpperCase()} · ${streamFps} fps)...`);
 
       await new Promise<void>((resolve) => {
         const step = (now: number) => {
-          if (cancelRef.current) {
+          if (cancelRef.current || !isMountedRef.current) {
             resolve();
             return;
           }
@@ -297,98 +533,143 @@ export function ExportModal({
         try {
           audioSource.stop();
         } catch {
-          // already ended
+          // ignore
         }
       }
 
       if (recorder.state !== 'inactive') {
+        try {
+          if (typeof recorder.requestData === 'function') recorder.requestData();
+        } catch {
+          // ignore
+        }
         recorder.stop();
       }
 
       const finalBlob = await donePromise;
-      if (audioCtx) {
-        await audioCtx.close().catch(() => {});
-        audioCtxRef.current = null;
-      }
-
       if (cancelRef.current) return null;
 
-      const outName = `${baseName}_${project.settings.aspectRatio.replace(':', 'x')}.${ext}`;
-      if (completedUrl) URL.revokeObjectURL(completedUrl);
-      setCompletedBlob(finalBlob);
-      setCompletedUrl(URL.createObjectURL(finalBlob));
-      setCompletedName(outName);
+      if (!finalBlob || finalBlob.size < 1024) {
+        throw new Error(
+          "Video bo'sh yaratildi (0 KB). Chrome yoki Safari'da 720p/1080p rejimida qayta urinib ko'ring."
+        );
+      }
+
+      const outName = `${baseName}_${project.settings.aspectRatio.replace(':', 'x')}_${resolution}_${streamFps}fps.${ext}`;
+      const renderSeconds = Number(((performance.now() - fallbackStart) / 1000).toFixed(1));
+      replaceCompletedUrl(finalBlob, outName);
       setProgress(100);
+      setEngineMeta(`${renderSeconds} s · MediaRecorder ${ext.toUpperCase()}`);
       return {blob: finalBlob, fileName: outName};
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Eksport jarayonida xatolik yuz berdi.';
       setErrorMsg(msg);
       return null;
     } finally {
+      if (mediaStream) {
+        mediaStream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {
+            // ignore
+          }
+        });
+      }
+      if (activeAudioCtx) {
+        activeAudioCtx.close().catch(() => {});
+        if (audioCtxRef.current === activeAudioCtx) audioCtxRef.current = null;
+      }
       setIsExporting(false);
     }
   };
 
-  const buildAuthHeaders = (): Record<string, string> => {
-    const h: Record<string, string> = {'x-client-id': getOrCreateClientId()};
-    if (telegramInitData) h['x-telegram-init-data'] = telegramInitData;
-    if (adminToken) h.Authorization = `Bearer ${adminToken}`;
-    return h;
-  };
-
   const handleStartVideoExport = async () => {
     setErrorMsg(null);
-    // Check & consume daily quota on server before recording
-    try {
-      const qRes = await fetch('/api/usage/track', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', ...buildAuthHeaders()},
-        body: JSON.stringify({
-          theme: project.settings.theme,
-          aspectRatio: project.settings.aspectRatio,
-          initData: telegramInitData,
-        }),
-      });
-      const qParsed = await readJsonSafe<{quota?: QuotaSnapshot; error?: string}>(qRes);
-      if (qParsed.data?.quota) onQuotaUpdated(qParsed.data.quota);
-      if (qRes.status === 429) {
-        setErrorMsg(qParsed.error || qParsed.data?.error || 'Bugungi limitingiz tugadi.');
-        triggerHaptic('error');
-        return;
-      }
-    } catch {
-      // Allow offline download if server unreachable
+    const unlockedCtx = audioUrl ? unlockAudioContext() : null;
+
+    if (quota && !quota.unlimited && quota.used >= quota.limit) {
+      if (unlockedCtx) unlockedCtx.close().catch(() => {});
+      setErrorMsg(
+        `Bugungi limitingiz tugadi (${quota.limit}/${quota.limit}). Ertaga qayta urinib ko'ring.`
+      );
+      triggerHaptic('error');
+      return;
     }
 
-    const result = await recordVideoBlob();
-    if (result) {
+    const result = await recordVideoBlob(unlockedCtx);
+    if (!result) return;
+
+    fetch('/api/usage/track', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', ...buildAuthHeaders()},
+      body: JSON.stringify({
+        theme: project.settings.theme,
+        aspectRatio: project.settings.aspectRatio,
+        initData: telegramInitData,
+      }),
+    })
+      .then((qRes) => readJsonSafe<{quota?: QuotaSnapshot; error?: string}>(qRes))
+      .then((qParsed) => {
+        if (qParsed.data?.quota) onQuotaUpdated(qParsed.data.quota);
+      })
+      .catch(() => {});
+
+    if (!isTelegramMiniApp) {
       triggerDownload(result.blob, result.fileName);
-      setStatusMsg('Tayyor! Video fayl yuklab olindi.');
+    }
+    setStatusMsg(
+      isTelegramMiniApp
+        ? 'Video tayyor! "Telegram chatimga yuborish" yoki "Saqlash" tugmasini bosing.'
+        : "Video tayyor! Quyida ko'rish yoki yuklab olishingiz mumkin."
+    );
+    triggerHaptic('success');
+  };
+
+  const handleShareSave = async () => {
+    if (!completedBlob) return;
+    try {
+      const file = new File([completedBlob], completedName || `${baseName}.mp4`, {
+        type: completedBlob.type || 'video/mp4',
+      });
+      await navigator.share({
+        files: [file],
+        title: project.name || 'KodLyric Studio',
+      });
       triggerHaptic('success');
+    } catch {
+      // cancelled
     }
   };
 
   const handleSendToTelegram = async () => {
     setErrorMsg(null);
+    const unlockedCtx = !completedBlob && audioUrl ? unlockAudioContext() : null;
     const alreadyExportedBlob = Boolean(completedBlob);
     let targetBlob = completedBlob;
-    let targetName = completedName || `${baseName}.webm`;
+    let targetName = completedName || `${baseName}.mp4`;
 
     if (!targetBlob) {
-      const recorded = await recordVideoBlob();
+      const recorded = await recordVideoBlob(unlockedCtx);
       if (!recorded) return;
       targetBlob = recorded.blob;
       targetName = recorded.fileName;
     }
 
+    setStatusMsg(
+      targetBlob.size > 4.2 * 1024 * 1024
+        ? "Video hajmi katta (Vercel'da ~4 MB limit). Yuborilmoqda..."
+        : 'Telegram botga yuborilmoqda...'
+    );
     setIsSendingTg(true);
-    setStatusMsg('Telegram botga yuborilmoqda...');
     try {
       const form = new FormData();
       form.append('video', targetBlob, targetName);
       form.append('initData', telegramInitData);
       form.append('countQuota', alreadyExportedBlob ? 'false' : 'true');
-      form.append('caption', `🎬 ${project.name} · KodLyric Studio (${project.settings.aspectRatio})`);
+      form.append(
+        'caption',
+        `🎬 ${project.name} · KodLyric Studio (${project.settings.aspectRatio} · ${resolution.toUpperCase()} · ${fps}fps)`
+      );
 
       const res = await fetch('/api/telegram/send-video', {
         method: 'POST',
@@ -398,7 +679,9 @@ export function ExportModal({
       const parsed = await readJsonSafe<{ok?: boolean; error?: string; quota?: QuotaSnapshot}>(res);
       if (parsed.data?.quota) onQuotaUpdated(parsed.data.quota);
       if (!parsed.ok || !parsed.data?.ok) {
-        throw new Error(parsed.error || parsed.data?.error || 'Telegram botga yuborishda xatolik yuz berdi.');
+        throw new Error(
+          parsed.error || parsed.data?.error || 'Telegram botga yuborishda xatolik yuz berdi.'
+        );
       }
       setTgSentOk(true);
       setStatusMsg('Tayyor! Video Telegram chatga yuborildi.');
@@ -412,19 +695,22 @@ export function ExportModal({
     }
   };
 
+  const showNativeShare = canShareFile(completedBlob, completedName || `${baseName}.mp4`);
+  const sizeMb = completedBlob ? (completedBlob.size / (1024 * 1024)).toFixed(2) : null;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md">
-      <div className="glass-modal w-full max-w-lg rounded-2xl">
-        <div className="flex items-center justify-between border-b border-white/12 px-5 py-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-md sm:p-4">
+      <div className="glass-modal flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-white/12 px-5 py-4">
           <div>
             <h2 className="text-base font-semibold text-[#F5F5FA]">Videoni eksport qilish</h2>
             <p className="mt-0.5 text-xs text-[#A2A2B4] tabular-nums">
-              {project.settings.aspectRatio} · {dims.width}×{dims.height} · {formatTimeShort(computedDuration)}
+              {project.settings.aspectRatio} · {dims.width}×{dims.height} · {fps} fps · ~{estSizeMb} MB
               {quota && (
                 <>
                   <span className="mx-1.5 text-white/25">·</span>
                   <span className={quota.unlimited ? 'text-emerald-400' : ''}>
-                    {quota.unlimited ? 'Cheksiz (Admin)' : `Limit: ${quota.used}/${quota.limit}`}
+                    {quota.unlimited ? 'Cheksiz' : `${quota.used}/${quota.limit}`}
                   </span>
                 </>
               )}
@@ -441,48 +727,111 @@ export function ExportModal({
           </button>
         </div>
 
-        <div className="space-y-4 p-5">
+        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          {/* Resolution 720p / 1080p / 2K */}
           <div>
-            <h3 className="text-xs font-semibold text-[#F5F5FA]">Sifat va kadr chastotasi</h3>
-            <div className="mt-2.5 grid grid-cols-2 gap-2.5">
-              {(
-                [
-                  {id: '720p', label: '720p HD', fps: 30},
-                  {id: '1080p', label: '1080p Full HD', fps: 30},
-                ] as ExportQuality[]
-              ).map((opt) => (
+            <h3 className="text-xs font-semibold text-[#F5F5FA]">Video sifati (Ruxsat)</h3>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {RESOLUTION_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   disabled={isExporting || isSendingTg}
-                  onClick={() => setQuality(opt)}
-                  className={`rounded-xl px-3 py-2.5 text-left transition-all ${
-                    quality.id === opt.id
+                  onClick={() => setResolution(opt.id)}
+                  className={`rounded-xl px-2.5 py-2.5 text-left transition-all ${
+                    resolution === opt.id
                       ? 'glass-card-active text-[#F5F5FA]'
                       : 'border border-white/12 bg-white/[0.03] text-[#A2A2B4] hover:border-white/25'
                   }`}
                 >
                   <div className="text-xs font-semibold">{opt.label}</div>
-                  <div className="mt-0.5 font-mono text-[11px] opacity-80 tabular-nums">
-                    {opt.fps} fps
-                  </div>
+                  <div className="mt-0.5 text-[10px] opacity-75">{opt.sub}</div>
                 </button>
               ))}
             </div>
           </div>
 
+          {/* FPS 30 / 60 / 120 */}
+          <div>
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-[#F5F5FA]">Kadr chastotasi (FPS)</h3>
+              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400">
+                <Zap className="h-3 w-3" />
+                <span>Tezkor WebCodecs</span>
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {FPS_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={isExporting || isSendingTg}
+                  onClick={() => setFps(opt.value)}
+                  className={`rounded-xl px-2.5 py-2.5 text-left transition-all ${
+                    fps === opt.value
+                      ? 'glass-card-active text-[#F5F5FA]'
+                      : 'border border-white/12 bg-white/[0.03] text-[#A2A2B4] hover:border-white/25'
+                  }`}
+                >
+                  <div className="font-mono text-xs font-semibold tabular-nums">{opt.label}</div>
+                  <div className="mt-0.5 text-[10px] opacity-75">{opt.sub}</div>
+                </button>
+              ))}
+            </div>
+            {(resolution === '2k' || fps === 120) && (
+              <p className="mt-2 text-[11px] leading-relaxed text-[#A2A2B4]">
+                2K va 120 fps eng tiniq video beradi (fayl hajmi katta bo&apos;lishi mumkin). Telegram botga yuborish uchun 720p/1080p qulayroq.
+              </p>
+            )}
+          </div>
+
+          {/* Mounted DOM canvas for reliable export + live recording preview */}
+          <div
+            className={`flex justify-center overflow-hidden rounded-xl border border-white/12 bg-black/50 p-2 ${
+              isExporting ? 'opacity-100' : 'pointer-events-none h-0 border-0 p-0 opacity-0'
+            }`}
+          >
+            <canvas
+              ref={exportCanvasRef}
+              className="max-h-44 w-auto rounded-lg object-contain"
+            />
+          </div>
+
+          {/* Playable inline preview once generated */}
+          {completedUrl && !isExporting && (
+            <div className="space-y-2 rounded-xl border border-white/15 bg-black/45 p-2.5">
+              <video
+                src={completedUrl}
+                controls
+                playsInline
+                className="mx-auto max-h-52 w-full rounded-lg bg-black object-contain"
+              />
+              <div className="flex items-center justify-between px-1 text-[11px] text-[#A2A2B4] tabular-nums">
+                <span className="truncate pr-2">{completedName}</span>
+                {sizeMb && <span className="shrink-0 font-mono text-white/80">{sizeMb} MB</span>}
+              </div>
+              {engineMeta && (
+                <div className="px-1 font-mono text-[10px] text-emerald-400 tabular-nums">
+                  {engineMeta}
+                </div>
+              )}
+            </div>
+          )}
+
           {(isExporting || isSendingTg || statusMsg) && (
             <div className="space-y-2 rounded-xl border border-white/12 bg-black/35 p-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 text-[#F5F5FA]">
-                  {tgSentOk && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
-                  <span>{statusMsg}</span>
+                <span className="flex min-w-0 items-center gap-1.5 text-[#F5F5FA]">
+                  {tgSentOk && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+                  <span className="truncate">{statusMsg}</span>
                 </span>
-                <span className="font-mono text-[#FF5A6D] tabular-nums">{progress}%</span>
+                <span className="ml-2 shrink-0 font-mono text-[#FF5A6D] tabular-nums">
+                  {progress}%
+                </span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                 <div
-                  className="h-full bg-gradient-to-r from-[#EF3B4F] to-[#FF7687] transition-all duration-150"
+                  className="h-full bg-gradient-to-r from-[#EF3B4F] to-[#FF7687] transition-all duration-100"
                   style={{width: `${progress}%`}}
                 />
               </div>
@@ -490,12 +839,12 @@ export function ExportModal({
           )}
 
           {errorMsg && (
-            <p className="rounded-lg border border-[#EF3B4F]/45 bg-[#EF3B4F]/15 px-3 py-2 text-xs text-[#FFC4CC]">
+            <p className="rounded-lg border border-[#EF3B4F]/45 bg-[#EF3B4F]/15 px-3 py-2 text-xs leading-relaxed text-[#FFC4CC]">
               {errorMsg}
             </p>
           )}
 
-          {/* Primary Liquid Glass Export Buttons */}
+          {/* Action Buttons */}
           <div className="space-y-2.5">
             {!isExporting ? (
               <button
@@ -505,13 +854,17 @@ export function ExportModal({
                 className="glass-btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold disabled:opacity-45"
               >
                 <Video className="h-4 w-4" />
-                <span>Videoni yozish va yuklab olish</span>
+                <span>
+                  {completedBlob
+                    ? `Qayta yaratish (${resolution.toUpperCase()} · ${fps}fps)`
+                    : `Tezkor video yaratish (${resolution.toUpperCase()} · ${fps}fps)`}
+                </span>
               </button>
             ) : (
               <div className="flex items-center gap-2">
                 <div className="glass-btn flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-medium">
                   <Loader2 className="h-4 w-4 animate-spin text-[#FF5A6D]" />
-                  <span>Yozilmoqda... ({progress}%)</span>
+                  <span>Tayyorlanmoqda... ({progress}%)</span>
                 </div>
                 <button
                   type="button"
@@ -523,7 +876,6 @@ export function ExportModal({
               </div>
             )}
 
-            {/* Telegram Bot Video Delivery Button */}
             <button
               type="button"
               disabled={isExporting || isSendingTg}
@@ -548,23 +900,27 @@ export function ExportModal({
             </button>
           </div>
 
-          {!isTelegramMiniApp && (
-            <p className="text-[11px] leading-relaxed text-[#A2A2B4]">
-              {serverStatus?.telegramConfigured
-                ? "Video to'g'ridan-to'g'ri chatga borishi uchun ushbu saytni Telegram botingiz ichidagi Mini App orqali oching."
-                : "Telegram bot orqali video yuborish uchun serverga TELEGRAM_BOT_TOKEN va TELEGRAM_MINI_APP_URL qo'shing."}
-            </p>
-          )}
-
           {completedUrl && !isExporting && (
-            <a
-              href={completedUrl}
-              download={completedName}
-              className="glass-btn flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium"
-            >
-              <Download className="h-3.5 w-3.5 text-[#FF5A6D]" />
-              <span>Qayta yuklab olish: {completedName}</span>
-            </a>
+            <div className={`grid gap-2 ${showNativeShare ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {showNativeShare && (
+                <button
+                  type="button"
+                  onClick={handleShareSave}
+                  className="glass-btn flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Saqlash / Ulashish</span>
+                </button>
+              )}
+              <a
+                href={completedUrl}
+                download={completedName}
+                className="glass-btn flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium"
+              >
+                <Download className="h-3.5 w-3.5 text-[#FF5A6D]" />
+                <span>Yuklab olish</span>
+              </a>
+            </div>
           )}
 
           <div className="border-t border-white/10 pt-4">

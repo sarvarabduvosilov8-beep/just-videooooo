@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
-import {attachApiRoutes} from './server/apiApp.js';
+import {attachApiRoutes} from './server/apiApp.ts';
 
 dotenv.config();
 

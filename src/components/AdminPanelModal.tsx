@@ -1,21 +1,25 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   Activity,
   BarChart3,
   CheckCircle2,
   Database,
+  Download,
   Infinity as InfinityIcon,
   Loader2,
   Lock,
   LogOut,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShieldCheck,
+  Trash2,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
-import type {AdminStatsPayload} from '../types';
+import type {AdminEventRow, AdminStatsPayload} from '../types';
 import {readJsonSafe} from '../utils/safeFetch';
 
 interface AdminPanelModalProps {
@@ -28,13 +32,23 @@ interface AdminPanelModalProps {
   onClose: () => void;
 }
 
-const EVENT_LABELS: Record<string, string> = {
+const EVENT_LABELS: Record<AdminEventRow['type'], string> = {
   transcribe: 'Whisper transkripsiya',
   export: 'Video eksport',
   telegram_send: 'Telegramga yuborildi',
   limit_hit: 'Limitga urildi',
   bot_start: 'Bot /start',
 };
+
+const EVENT_DOT_COLORS: Record<AdminEventRow['type'], string> = {
+  transcribe: 'bg-[#3A95F5]',
+  export: 'bg-[#FF5A6D]',
+  telegram_send: 'bg-emerald-400',
+  limit_hit: 'bg-amber-400',
+  bot_start: 'bg-sky-300',
+};
+
+const LIMIT_PRESETS = [3, 5, 10, 25, 100];
 
 export function AdminPanelModal({
   open,
@@ -56,6 +70,10 @@ export function AdminPanelModal({
   const [stats, setStats] = useState<AdminStatsPayload | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsError, setStatsError] = useState<string | null>(null);
+
+  const [userSearch, setUserSearch] = useState('');
+  const [userFilter, setUserFilter] = useState<'all' | 'telegram' | 'web' | 'unlimited' | 'limited'>('all');
+  const [eventFilter, setEventFilter] = useState<'all' | AdminEventRow['type']>('all');
 
   const [limitInput, setLimitInput] = useState('5');
   const [webhookBaseUrl, setWebhookBaseUrl] = useState('');
@@ -116,13 +134,37 @@ export function AdminPanelModal({
       .catch(() => setRequiresSetup(false));
   }, [open, adminToken, loadStats]);
 
+  const filteredUsers = useMemo(() => {
+    if (!stats) return [];
+    const q = userSearch.trim().toLowerCase();
+    const limit = stats.settings.dailyLimit;
+    return stats.users.filter((u) => {
+      if (userFilter === 'telegram' && u.kind !== 'telegram') return false;
+      if (userFilter === 'web' && u.kind !== 'web') return false;
+      if (userFilter === 'unlimited' && !u.unlimited) return false;
+      if (userFilter === 'limited' && (u.unlimited || u.usedToday < limit)) return false;
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.id.toLowerCase().includes(q) ||
+        (u.username || '').toLowerCase().includes(q)
+      );
+    });
+  }, [stats, userSearch, userFilter]);
+
+  const filteredEvents = useMemo(() => {
+    if (!stats) return [];
+    if (eventFilter === 'all') return stats.events;
+    return stats.events.filter((ev) => ev.type === eventFilter);
+  }, [stats, eventFilter]);
+
   if (!open) return null;
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     if (password.length < 6) {
-      setAuthError('Parol kamida 6 ta belgidan iborat bo\'lsin.');
+      setAuthError("Parol kamida 6 ta belgidan iborat bo'lsin.");
       return;
     }
     if (password !== confirmPw) {
@@ -194,12 +236,14 @@ export function AdminPanelModal({
     }
   };
 
-  const handleSaveLimit = async () => {
+  const handleSaveLimit = async (overrideVal?: number) => {
     if (!adminToken) return;
     setActionLoading(true);
     setActionMsg(null);
     try {
-      const val = Math.max(1, Math.min(500, Math.floor(Number(limitInput) || 5)));
+      const raw = overrideVal ?? Number(limitInput);
+      const val = Math.max(1, Math.min(500, Math.floor(raw || 5)));
+      setLimitInput(String(val));
       const res = await fetch('/api/admin/settings', {
         method: 'PATCH',
         headers: {
@@ -256,6 +300,69 @@ export function AdminPanelModal({
     }
   };
 
+  const handleDeleteUser = async (userId: string) => {
+    if (!adminToken) return;
+    try {
+      await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+        headers: {Authorization: `Bearer ${adminToken}`},
+      });
+      loadStats(adminToken);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (!stats) return;
+    const header = 'ID,Ism,Username,Turi,Bugun,Limit,Cheksiz,Whisper,Eksport,Telegram';
+    const rows = stats.users.map((u) =>
+      [
+        u.id,
+        `"${u.name.replace(/"/g, '""')}"`,
+        u.username || '',
+        u.kind,
+        u.usedToday,
+        stats.settings.dailyLimit,
+        u.unlimited ? 'ha' : "yo'q",
+        u.totalTranscriptions,
+        u.totalExports,
+        u.totalTelegramSends,
+      ].join(',')
+    );
+    const csv = [header, ...rows].join('\n');
+    const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kodlyric_users_${stats.today}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  const handleExportBackupJson = async () => {
+    if (!adminToken || !stats) return;
+    setActionLoading(true);
+    setActionMsg(null);
+    try {
+      const res = await fetch('/api/admin/export', {
+        headers: {Authorization: `Bearer ${adminToken}`},
+      });
+      if (!res.ok) throw new Error('Zaxira nusxa yuklab olinmadi.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kodlyric_backup_${stats.today}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setActionMsg('JSON zaxira nusxa yuklab olindi.');
+    } catch (err: unknown) {
+      setActionMsg(err instanceof Error ? err.message : 'Xatolik.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleSetupWebhook = async () => {
     if (!adminToken) return;
     setActionLoading(true);
@@ -282,25 +389,46 @@ export function AdminPanelModal({
     }
   };
 
-  const maxChartVal = Math.max(
+  const maxSeriesVal = Math.max(
     1,
-    ...(stats?.chart || []).map((d) => Math.max(d.exports + d.transcriptions + d.telegramSends, d.activeUsers))
+    ...(stats?.chart || []).map((d) =>
+      Math.max(d.transcriptions, d.exports, d.telegramSends, 1)
+    )
   );
 
+  const totalThemes = Math.max(
+    1,
+    Object.values(stats?.totals.themes || {}).reduce((a, b) => a + b, 0)
+  );
+  const totalRatios = Math.max(
+    1,
+    Object.values(stats?.totals.aspectRatios || {}).reduce((a, b) => a + b, 0)
+  );
+
+  const avgBotMs = stats?.metrics?.avgBotMs ?? null;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-md sm:p-5">
-      <div className="glass-modal flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2.5 backdrop-blur-md sm:p-5">
+      <div className="glass-modal flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl">
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-white/12 px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-5 w-5 text-[#FF5A6D]" />
+        <div className="flex shrink-0 items-center justify-between border-b border-white/12 px-5 py-3.5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#FF5A6D]/35 bg-[#EF3B4F]/15">
+              <ShieldCheck className="h-5 w-5 text-[#FF5A6D]" />
+            </div>
             <div>
-              <h2 className="text-base font-semibold text-white">Admin Panel</h2>
+              <h2 className="text-base font-semibold tracking-tight text-white">
+                KodLyric Admin Console
+              </h2>
               {stats && (
-                <p className="text-[11px] text-[#A2A2B4]">
-                  {stats.storageBackend === 'vercel-blob' ? 'Vercel Blob ulangan' : 'Mahalliy xotira (BLOB_READ_WRITE_TOKEN qo\'shing)'}
+                <p className="text-[11px] text-[#A2A2B4] tabular-nums">
+                  {stats.storageBackend === 'vercel-blob'
+                    ? 'Vercel Blob ulangan'
+                    : 'Mahalliy xotira'}
                   <span className="mx-1.5 text-white/25">·</span>
-                  <span className="tabular-nums">Bugun: {stats.today}</span>
+                  <span>Sana: {stats.today}</span>
+                  <span className="mx-1.5 text-white/25">·</span>
+                  <span>Kunlik limit: {stats.settings.dailyLimit}</span>
                 </p>
               )}
             </div>
@@ -313,17 +441,17 @@ export function AdminPanelModal({
                   type="button"
                   onClick={() => loadStats(adminToken)}
                   title="Yangilash"
-                  className="glass-btn rounded-lg p-1.5"
+                  className="glass-btn flex h-8 w-8 items-center justify-center rounded-lg"
                 >
-                  <RefreshCw className={`h-4 w-4 ${statsLoading ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 ${statsLoading ? 'animate-spin' : ''}`} />
                 </button>
                 <button
                   type="button"
                   onClick={onLogout}
                   title="Chiqish"
-                  className="glass-btn rounded-lg p-1.5"
+                  className="glass-btn flex h-8 w-8 items-center justify-center rounded-lg"
                 >
-                  <LogOut className="h-4 w-4" />
+                  <LogOut className="h-3.5 w-3.5" />
                 </button>
               </>
             )}
@@ -331,7 +459,7 @@ export function AdminPanelModal({
               type="button"
               onClick={onClose}
               aria-label="Yopish"
-              className="glass-btn rounded-lg p-1.5"
+              className="glass-btn flex h-8 w-8 items-center justify-center rounded-lg"
             >
               <X className="h-4 w-4" />
             </button>
@@ -344,13 +472,13 @@ export function AdminPanelModal({
             <div className="w-full max-w-sm space-y-4">
               <div className="text-center">
                 <Lock className="mx-auto h-8 w-8 text-[#FF5A6D]" />
-                <h3 className="mt-2 text-sm font-semibold text-white">
+                <h3 className="mt-2.5 text-sm font-semibold text-white">
                   {requiresSetup ? 'Birinchi marta admin parolini yarating' : 'Admin kirish'}
                 </h3>
                 <p className="mt-1 text-xs text-[#A2A2B4]">
                   {requiresSetup
-                    ? 'Statistika, cheksiz limit va bot boshqaruvi uchun parol o\'rnating.'
-                    : 'Admin panelga kirish uchun parolni kiriting.'}
+                    ? "Statistika, cheksiz limit va bot boshqaruvi uchun parol o'rnating."
+                    : 'Boshqaruv paneliga kirish uchun parolni kiriting.'}
                 </p>
               </div>
 
@@ -373,7 +501,7 @@ export function AdminPanelModal({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={requiresSetup ? 'Yangi parol (kamida 6 belgi)' : 'Admin paroli'}
-                  className="glass-input w-full rounded-xl px-3 py-2.5 text-xs"
+                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs"
                 />
                 {requiresSetup && (
                   <input
@@ -382,7 +510,7 @@ export function AdminPanelModal({
                     value={confirmPw}
                     onChange={(e) => setConfirmPw(e.target.value)}
                     placeholder="Parolni tasdiqlang"
-                    className="glass-input w-full rounded-xl px-3 py-2.5 text-xs"
+                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs"
                   />
                 )}
                 {authError && (
@@ -409,9 +537,13 @@ export function AdminPanelModal({
                 {(
                   [
                     {id: 'stats', label: 'Statistika', icon: BarChart3},
-                    {id: 'users', label: `Foydalanuvchilar (${stats?.totals.users ?? 0})`, icon: Users},
+                    {
+                      id: 'users',
+                      label: `Foydalanuvchilar (${stats?.totals.users ?? 0})`,
+                      icon: Users,
+                    },
                     {id: 'bot', label: 'Bot va Limit', icon: Send},
-                    {id: 'events', label: 'Tarix', icon: Activity},
+                    {id: 'events', label: `Tarix (${stats?.events.length ?? 0})`, icon: Activity},
                   ] as const
                 ).map((item) => {
                   const Icon = item.icon;
@@ -420,7 +552,7 @@ export function AdminPanelModal({
                       key={item.id}
                       type="button"
                       onClick={() => setTab(item.id)}
-                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-all ${
                         tab === item.id ? 'glass-btn text-white' : 'text-[#A2A2B4] hover:text-white'
                       }`}
                     >
@@ -432,7 +564,7 @@ export function AdminPanelModal({
               </div>
             </div>
 
-            {/* Panel Body */}
+            {/* Body */}
             <div className="flex-1 overflow-y-auto p-5">
               {statsError && (
                 <p className="mb-4 rounded-lg border border-[#EF3B4F]/45 bg-[#EF3B4F]/15 px-3 py-2 text-xs text-[#FFC4CC]">
@@ -441,59 +573,155 @@ export function AdminPanelModal({
               )}
 
               {!stats && statsLoading ? (
-                <div className="flex h-48 items-center justify-center">
+                <div className="flex h-56 items-center justify-center">
                   <Loader2 className="h-6 w-6 animate-spin text-[#FF5A6D]" />
                 </div>
               ) : (
                 stats && (
                   <>
+                    {/* OVERVIEW TAB */}
                     {tab === 'stats' && (
                       <div className="space-y-5">
-                        {/* KPI Grid */}
+                        {/* 6 KPI Cards */}
                         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-                          {[
-                            {label: 'Foydalanuvchilar', value: stats.totals.users},
-                            {label: 'Bugun faol', value: stats.totals.activeToday},
-                            {label: 'Whisper', value: stats.totals.transcriptions},
-                            {label: 'Video eksport', value: stats.totals.exports},
-                            {label: 'Telegramga', value: stats.totals.telegramSends},
-                            {label: 'Limitga urilgan', value: stats.totals.limitHits},
-                          ].map((kpi) => (
+                          <div className="rounded-xl border border-white/12 bg-white/[0.04] p-3.5">
+                            <div className="text-[11px] text-[#A2A2B4]">Foydalanuvchilar</div>
+                            <div className="mt-1 font-mono text-2xl font-semibold text-white tabular-nums">
+                              {stats.totals.users}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-white/12 bg-white/[0.04] p-3.5">
+                            <div className="text-[11px] text-[#A2A2B4]">Bugun faol</div>
+                            <div className="mt-1 font-mono text-2xl font-semibold text-white tabular-nums">
+                              {stats.totals.activeToday}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-white/12 bg-white/[0.04] p-3.5">
+                            <div className="text-[11px] text-[#A2A2B4]">Whisper</div>
+                            <div className="mt-1 font-mono text-2xl font-semibold text-[#60A5FA] tabular-nums">
+                              {stats.totals.transcriptions}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-white/12 bg-white/[0.04] p-3.5">
+                            <div className="text-[11px] text-[#A2A2B4]">Video eksport</div>
+                            <div className="mt-1 font-mono text-2xl font-semibold text-[#FF5A6D] tabular-nums">
+                              {stats.totals.exports}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-white/12 bg-white/[0.04] p-3.5">
+                            <div className="text-[11px] text-[#A2A2B4]">Telegramga</div>
+                            <div className="mt-1 font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
+                              {stats.totals.telegramSends}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-white/12 bg-white/[0.04] p-3.5">
+                            <div className="flex items-center gap-1 text-[11px] text-[#A2A2B4]">
+                              <Zap className="h-3 w-3 text-emerald-400" />
+                              <span>Bot tezligi</span>
+                            </div>
                             <div
-                              key={kpi.label}
-                              className="rounded-xl border border-white/12 bg-white/[0.04] p-3"
+                              className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${
+                                avgBotMs !== null && avgBotMs < 500
+                                  ? 'text-emerald-400'
+                                  : avgBotMs !== null
+                                    ? 'text-amber-300'
+                                    : 'text-[#A2A2B4]'
+                              }`}
                             >
-                              <div className="text-[11px] text-[#A2A2B4]">{kpi.label}</div>
-                              <div className="mt-1 font-mono text-xl font-semibold text-white tabular-nums">
-                                {kpi.value}
-                              </div>
+                              {avgBotMs !== null ? `${avgBotMs}ms` : '—'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* System Services Strip */}
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                          {[
+                            {
+                              label: 'Groq Whisper',
+                              ok: Boolean(stats.system?.groqConfigured),
+                              detail: stats.system?.groqConfigured ? 'Ulangan' : 'Kalit yo\'q',
+                            },
+                            {
+                              label: 'Telegram Bot',
+                              ok: Boolean(stats.system?.telegramConfigured),
+                              detail: stats.system?.telegramConfigured ? 'Faol' : 'Token yo\'q',
+                            },
+                            {
+                              label: 'Webhook',
+                              ok: Boolean(stats.webhookInfo?.url),
+                              detail: stats.webhookInfo?.url ? 'Ulangan' : 'Ulanmagan',
+                            },
+                            {
+                              label: 'Vercel Blob',
+                              ok: stats.storageBackend === 'vercel-blob',
+                              detail:
+                                stats.storageBackend === 'vercel-blob' ? 'Doimiy' : 'Mahalliy',
+                            },
+                          ].map((svc) => (
+                            <div
+                              key={svc.label}
+                              className="flex items-center justify-between rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-xs"
+                            >
+                              <span className="text-[#A2A2B4]">{svc.label}</span>
+                              <span className="flex items-center gap-1.5 font-medium text-white">
+                                <span
+                                  className={`h-2 w-2 rounded-full ${svc.ok ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                                />
+                                <span className="text-[11px]">{svc.detail}</span>
+                              </span>
                             </div>
                           ))}
                         </div>
 
-                        {/* 7-day chart */}
+                        {/* 7-day Grouped Multi-Series Chart */}
                         <div className="rounded-xl border border-white/12 bg-white/[0.03] p-4">
-                          <div className="flex items-center justify-between">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <h3 className="text-xs font-semibold text-white">
                               Oxirgi 7 kunlik faollik
                             </h3>
-                            <span className="text-[11px] text-[#A2A2B4]">
-                              Eksport · Whisper · Telegram
-                            </span>
+                            <div className="flex items-center gap-4 text-[11px] text-[#A2A2B4]">
+                              <span className="flex items-center gap-1.5">
+                                <span className="h-2 w-2 rounded-sm bg-[#3A95F5]" />
+                                Whisper
+                              </span>
+                              <span className="flex items-center gap-1.5">
+                                <span className="h-2 w-2 rounded-sm bg-[#FF5A6D]" />
+                                Eksport
+                              </span>
+                              <span className="flex items-center gap-1.5">
+                                <span className="h-2 w-2 rounded-sm bg-emerald-400" />
+                                Telegram
+                              </span>
+                            </div>
                           </div>
-                          <div className="mt-4 grid h-36 grid-cols-7 items-end gap-2">
+
+                          <div className="mt-5 grid h-40 grid-cols-7 items-end gap-3">
                             {stats.chart.map((d) => {
-                              const total = d.exports + d.transcriptions + d.telegramSends;
-                              const pct = Math.max(4, Math.round((total / maxChartVal) * 100));
+                              const total = d.transcriptions + d.exports + d.telegramSends;
+                              const hW = Math.max(d.transcriptions > 0 ? 10 : 3, Math.round((d.transcriptions / maxSeriesVal) * 100));
+                              const hE = Math.max(d.exports > 0 ? 10 : 3, Math.round((d.exports / maxSeriesVal) * 100));
+                              const hT = Math.max(d.telegramSends > 0 ? 10 : 3, Math.round((d.telegramSends / maxSeriesVal) * 100));
                               return (
-                                <div key={d.fullDate} className="flex h-full flex-col items-center justify-end gap-1.5">
+                                <div
+                                  key={d.fullDate}
+                                  title={`${d.fullDate} · Whisper: ${d.transcriptions}, Eksport: ${d.exports}, Telegram: ${d.telegramSends}`}
+                                  className="flex h-full flex-col items-center justify-end gap-1.5"
+                                >
                                   <span className="font-mono text-[10px] text-[#A2A2B4] tabular-nums">
                                     {total}
                                   </span>
-                                  <div className="flex w-full max-w-[36px] flex-1 items-end overflow-hidden rounded-t-md bg-white/[0.05]">
+                                  <div className="flex w-full max-w-[46px] flex-1 items-end justify-center gap-1">
                                     <div
-                                      className="w-full rounded-t-md bg-gradient-to-t from-[#EF3B4F] to-[#3A95F5] transition-all"
-                                      style={{height: `${pct}%`}}
+                                      className="w-2.5 rounded-t bg-[#3A95F5]/90 transition-all"
+                                      style={{height: `${hW}%`}}
+                                    />
+                                    <div
+                                      className="w-2.5 rounded-t bg-[#FF5A6D]/90 transition-all"
+                                      style={{height: `${hE}%`}}
+                                    />
+                                    <div
+                                      className="w-2.5 rounded-t bg-emerald-400/90 transition-all"
+                                      style={{height: `${hT}%`}}
                                     />
                                   </div>
                                   <span className="font-mono text-[10px] text-[#A2A2B4] tabular-nums">
@@ -505,239 +733,468 @@ export function AdminPanelModal({
                           </div>
                         </div>
 
-                        {/* Theme & Aspect Breakdown */}
+                        {/* Breakdown Progress Bars */}
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="rounded-xl border border-white/12 bg-white/[0.03] p-4">
-                            <h3 className="text-xs font-semibold text-white">Uslublar bo&apos;yicha</h3>
-                            <div className="mt-3 space-y-2 text-xs">
-                              {Object.entries(stats.totals.themes).map(([key, count]) => (
-                                <div key={key} className="flex items-center justify-between">
-                                  <span className="text-[#A2A2B4]">
-                                    {key === 'js-code' ? 'JS kod' : key === 'visual-code' ? 'Visual Code' : 'Terminal'}
-                                  </span>
-                                  <span className="font-mono font-semibold text-white tabular-nums">{count}</span>
-                                </div>
-                              ))}
+                            <h3 className="text-xs font-semibold text-white">Uslublar ulushi</h3>
+                            <div className="mt-3 space-y-3 text-xs">
+                              {Object.entries(stats.totals.themes).map(([key, count]) => {
+                                const pct = Math.round((count / totalThemes) * 100);
+                                const label =
+                                  key === 'js-code'
+                                    ? 'JS kod'
+                                    : key === 'visual-code'
+                                      ? 'Visual Code'
+                                      : 'Terminal';
+                                return (
+                                  <div key={key} className="space-y-1">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-[#D8D8E4]">{label}</span>
+                                      <span className="font-mono text-[11px] text-[#A2A2B4] tabular-nums">
+                                        {count} ({pct}%)
+                                      </span>
+                                    </div>
+                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                                      <div
+                                        className="h-full bg-gradient-to-r from-[#EF3B4F] to-[#FF7687]"
+                                        style={{width: `${pct}%`}}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
                           </div>
+
                           <div className="rounded-xl border border-white/12 bg-white/[0.03] p-4">
-                            <h3 className="text-xs font-semibold text-white">O&apos;lchamlar bo&apos;yicha</h3>
-                            <div className="mt-3 space-y-2 text-xs">
-                              {Object.entries(stats.totals.aspectRatios).map(([key, count]) => (
-                                <div key={key} className="flex items-center justify-between">
-                                  <span className="font-mono text-[#A2A2B4]">{key}</span>
-                                  <span className="font-mono font-semibold text-white tabular-nums">{count}</span>
-                                </div>
-                              ))}
+                            <h3 className="text-xs font-semibold text-white">O&apos;lchamlar ulushi</h3>
+                            <div className="mt-3 space-y-3 text-xs">
+                              {Object.entries(stats.totals.aspectRatios).map(([key, count]) => {
+                                const pct = Math.round((count / totalRatios) * 100);
+                                return (
+                                  <div key={key} className="space-y-1">
+                                    <div className="flex items-center justify-between">
+                                      <span className="font-mono text-[#D8D8E4]">{key}</span>
+                                      <span className="font-mono text-[11px] text-[#A2A2B4] tabular-nums">
+                                        {count} ({pct}%)
+                                      </span>
+                                    </div>
+                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                                      <div
+                                        className="h-full bg-gradient-to-r from-[#3A95F5] to-emerald-400"
+                                        style={{width: `${pct}%`}}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
                           </div>
                         </div>
                       </div>
                     )}
 
+                    {/* USERS TAB */}
                     {tab === 'users' && (
-                      <div className="overflow-x-auto rounded-xl border border-white/12 bg-white/[0.02]">
-                        <table className="w-full min-w-[600px] text-left text-xs">
-                          <thead className="border-b border-white/10 text-[11px] text-[#A2A2B4]">
-                            <tr>
-                              <th className="px-3 py-2.5 font-medium">Foydalanuvchi</th>
-                              <th className="px-3 py-2.5 font-medium">Turi</th>
-                              <th className="px-3 py-2.5 font-medium text-right">Bugun</th>
-                              <th className="px-3 py-2.5 font-medium text-right">Jami eksport</th>
-                              <th className="px-3 py-2.5 font-medium text-right">Amallar</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-white/[0.06]">
-                            {stats.users.length === 0 ? (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="relative min-w-[200px] flex-1">
+                            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A2A2B4]" />
+                            <input
+                              type="text"
+                              value={userSearch}
+                              onChange={(e) => setUserSearch(e.target.value)}
+                              placeholder="Ism, @username yoki ID qidirish..."
+                              className="glass-input w-full rounded-lg py-2 pl-9 pr-3 text-xs"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(
+                              [
+                                {id: 'all', label: 'Hammasi'},
+                                {id: 'telegram', label: 'Telegram'},
+                                {id: 'web', label: 'Web'},
+                                {id: 'unlimited', label: 'Cheksiz'},
+                                {id: 'limited', label: 'Limitda'},
+                              ] as const
+                            ).map((f) => (
+                              <button
+                                key={f.id}
+                                type="button"
+                                onClick={() => setUserFilter(f.id)}
+                                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                                  userFilter === f.id
+                                    ? 'glass-card-active text-white'
+                                    : 'border border-white/10 text-[#A2A2B4] hover:text-white'
+                                }`}
+                              >
+                                {f.label}
+                              </button>
+                            ))}
+
+                            <button
+                              type="button"
+                              onClick={handleExportCsv}
+                              className="glass-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+                            >
+                              <Download className="h-3 w-3" />
+                              <span>CSV</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto rounded-xl border border-white/12 bg-white/[0.02]">
+                          <table className="w-full min-w-[680px] text-left text-xs">
+                            <thead className="border-b border-white/10 text-[11px] text-[#A2A2B4]">
                               <tr>
-                                <td colSpan={5} className="px-3 py-8 text-center text-[#A2A2B4]">
-                                  Hozircha foydalanuvchilar yo&apos;q.
-                                </td>
+                                <th className="px-3 py-2.5 font-medium">Foydalanuvchi</th>
+                                <th className="px-3 py-2.5 font-medium">Turi</th>
+                                <th className="px-3 py-2.5 font-medium">Bugungi limit</th>
+                                <th className="px-3 py-2.5 font-medium text-right">Whisper / Eksport</th>
+                                <th className="px-3 py-2.5 font-medium text-right">Amallar</th>
                               </tr>
-                            ) : (
-                              stats.users.map((u) => (
-                                <tr key={u.id} className="hover:bg-white/[0.03]">
-                                  <td className="px-3 py-2.5">
-                                    <div className="font-medium text-white">{u.name}</div>
-                                    <div className="font-mono text-[10px] text-[#A2A2B4]">
-                                      {u.username ? `@${u.username}` : u.id}
-                                    </div>
-                                  </td>
-                                  <td className="px-3 py-2.5 text-[#A2A2B4]">
-                                    {u.kind === 'telegram' ? 'Telegram' : 'Web'}
-                                    {u.unlimited && (
-                                      <span className="ml-1.5 text-emerald-400">· Cheksiz</span>
-                                    )}
-                                  </td>
-                                  <td className="px-3 py-2.5 text-right font-mono tabular-nums text-white">
-                                    {u.unlimited ? `${u.usedToday} / ∞` : `${u.usedToday} / ${stats.settings.dailyLimit}`}
-                                  </td>
-                                  <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#A2A2B4]">
-                                    {u.totalExports + u.totalTelegramSends}
-                                  </td>
-                                  <td className="px-3 py-2.5 text-right">
-                                    <div className="inline-flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleToggleUnlimited(u.id, !u.unlimited)}
-                                        className="glass-btn inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium"
-                                      >
-                                        <InfinityIcon className="h-3 w-3" />
-                                        <span>{u.unlimited ? 'Cheklash' : 'Cheksiz'}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        title="Bugungi limitni nollash"
-                                        onClick={() => handleResetDaily(u.id)}
-                                        className="glass-btn inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium"
-                                      >
-                                        <RotateCcw className="h-3 w-3" />
-                                      </button>
-                                    </div>
+                            </thead>
+                            <tbody className="divide-y divide-white/[0.06]">
+                              {filteredUsers.length === 0 ? (
+                                <tr>
+                                  <td colSpan={5} className="px-3 py-10 text-center text-[#A2A2B4]">
+                                    Mos foydalanuvchi topilmadi.
                                   </td>
                                 </tr>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
+                              ) : (
+                                filteredUsers.map((u) => {
+                                  const ratio = Math.min(
+                                    100,
+                                    Math.round((u.usedToday / Math.max(1, stats.settings.dailyLimit)) * 100)
+                                  );
+                                  return (
+                                    <tr key={u.id} className="hover:bg-white/[0.03]">
+                                      <td className="px-3 py-2.5">
+                                        <div className="font-medium text-white">{u.name}</div>
+                                        <div className="font-mono text-[10px] text-[#A2A2B4]">
+                                          {u.username ? `@${u.username}` : u.id}
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2.5 text-[#A2A2B4]">
+                                        {u.kind === 'telegram' ? 'Telegram' : 'Web'}
+                                        {u.unlimited && (
+                                          <span className="ml-1.5 text-emerald-400">· Admin/∞</span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2.5">
+                                        {u.unlimited ? (
+                                          <span className="font-mono text-emerald-400 tabular-nums">
+                                            {u.usedToday} / ∞
+                                          </span>
+                                        ) : (
+                                          <div className="w-28 space-y-1">
+                                            <div className="font-mono text-[11px] text-white tabular-nums">
+                                              {u.usedToday} / {stats.settings.dailyLimit}
+                                            </div>
+                                            <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                                              <div
+                                                className={`h-full ${ratio >= 100 ? 'bg-[#EF3B4F]' : 'bg-emerald-400'}`}
+                                                style={{width: `${ratio}%`}}
+                                              />
+                                            </div>
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#A2A2B4]">
+                                        {u.totalTranscriptions} /{' '}
+                                        {u.totalExports + u.totalTelegramSends}
+                                      </td>
+                                      <td className="px-3 py-2.5 text-right">
+                                        <div className="inline-flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleToggleUnlimited(u.id, !u.unlimited)}
+                                            className="glass-btn inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium"
+                                          >
+                                            <InfinityIcon className="h-3 w-3" />
+                                            <span>{u.unlimited ? 'Cheklash' : 'Cheksiz'}</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            title="Bugungi limitni nollash"
+                                            onClick={() => handleResetDaily(u.id)}
+                                            className="glass-btn inline-flex items-center rounded-md px-2 py-1 text-[10px]"
+                                          >
+                                            <RotateCcw className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            title="Foydalanuvchini o'chirish"
+                                            onClick={() => handleDeleteUser(u.id)}
+                                            className="glass-btn inline-flex items-center rounded-md px-2 py-1 text-[10px] text-[#FF8C9A] hover:text-[#FF5A6D]"
+                                          >
+                                            <Trash2 className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
                     )}
 
+                    {/* BOT & LIMITS TAB */}
                     {tab === 'bot' && (
-                      <div className="space-y-5">
-                        {/* Daily Limit Setting */}
-                        <div className="rounded-xl border border-white/12 bg-white/[0.03] p-4">
-                          <h3 className="text-xs font-semibold text-white">Oddiy foydalanuvchilar uchun kunlik limit</h3>
-                          <p className="mt-1 text-[11px] text-[#A2A2B4]">
-                            Admin va &quot;Cheksiz&quot; belgilangan foydalanuvchilarga cheklov ta&apos;sir qilmaydi.
-                          </p>
-                          <div className="mt-3 flex items-center gap-2">
-                            <input
-                              type="number"
-                              min={1}
-                              max={500}
-                              value={limitInput}
-                              onChange={(e) => setLimitInput(e.target.value)}
-                              className="glass-input w-24 rounded-lg px-3 py-2 font-mono text-xs tabular-nums"
-                            />
-                            <button
-                              type="button"
-                              disabled={actionLoading}
-                              onClick={handleSaveLimit}
-                              className="glass-btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
-                            >
-                              Saqlash
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Telegram Webhook Setup */}
-                        <div className="rounded-xl border border-white/12 bg-white/[0.03] p-4">
-                          <h3 className="text-xs font-semibold text-white">Telegram Bot Webhook ulash (1 bosish)</h3>
-                          <p className="mt-1 text-[11px] leading-relaxed text-[#A2A2B4]">
-                            Vercel saytingiz manzilini kiriting va tugmani bosing — bot shu zahoti ko&apos;k/yashil tugmali panel bilan ishga tushadi!
-                          </p>
-
-                          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                            <input
-                              type="url"
-                              value={webhookBaseUrl}
-                              onChange={(e) => setWebhookBaseUrl(e.target.value)}
-                              placeholder="https://just-videooooo.vercel.app"
-                              className="glass-input flex-1 rounded-lg px-3 py-2 font-mono text-xs"
-                            />
-                            <button
-                              type="button"
-                              disabled={actionLoading}
-                              onClick={handleSetupWebhook}
-                              className="glass-btn-telegram flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap"
-                            >
-                              <Send className="h-3.5 w-3.5" />
-                              <span>Webhookni ulash</span>
-                            </button>
-                          </div>
-
-                          {stats.webhookInfo && (
-                            <div className="mt-3 space-y-1 text-[11px] text-[#A2A2B4]">
-                              <div className="flex items-center gap-1.5">
-                                <CheckCircle2
-                                  className={`h-3.5 w-3.5 ${stats.webhookInfo.url ? 'text-emerald-400' : 'text-[#E9C46A]'}`}
-                                />
-                                <span className="truncate font-mono">
-                                  {stats.webhookInfo.url || 'Hozircha webhook ulanmagan'}
-                                </span>
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+                        <div className="space-y-4 lg:col-span-3">
+                          {/* Daily Limit */}
+                          <div className="rounded-xl border border-white/12 bg-white/[0.03] p-4">
+                            <h3 className="text-xs font-semibold text-white">
+                              Kunlik limit (oddiy foydalanuvchilar)
+                            </h3>
+                            <p className="mt-1 text-[11px] text-[#A2A2B4]">
+                              Admin va &quot;Cheksiz&quot; belgilangan foydalanuvchilarga limit ta&apos;sir qilmaydi.
+                            </p>
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              <input
+                                type="number"
+                                min={1}
+                                max={500}
+                                value={limitInput}
+                                onChange={(e) => setLimitInput(e.target.value)}
+                                className="glass-input w-24 rounded-lg px-3 py-2 font-mono text-xs tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                disabled={actionLoading}
+                                onClick={() => handleSaveLimit()}
+                                className="glass-btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
+                              >
+                                Saqlash
+                              </button>
+                              <div className="flex items-center gap-1">
+                                {LIMIT_PRESETS.map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    disabled={actionLoading}
+                                    onClick={() => handleSaveLimit(n)}
+                                    className="glass-btn rounded-md px-2 py-1.5 font-mono text-[11px] tabular-nums"
+                                  >
+                                    {n}
+                                  </button>
+                                ))}
                               </div>
-                              <div className="tabular-nums">
-                                Kutayotgan xabarlar: {stats.webhookInfo.pendingUpdateCount}
-                              </div>
-                              {stats.webhookInfo.lastErrorMessage && (
-                                <div className="text-[#FFC4CC]">
-                                  Oxirgi xato: {stats.webhookInfo.lastErrorMessage}
-                                </div>
-                              )}
                             </div>
+                          </div>
+
+                          {/* Webhook */}
+                          <div className="rounded-xl border border-white/12 bg-white/[0.03] p-4">
+                            <h3 className="text-xs font-semibold text-white">
+                              Telegram Bot Webhook (1 bosishda ulash)
+                            </h3>
+                            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                              <input
+                                type="url"
+                                value={webhookBaseUrl}
+                                onChange={(e) => setWebhookBaseUrl(e.target.value)}
+                                placeholder="https://just-videooooo.vercel.app"
+                                className="glass-input flex-1 rounded-lg px-3 py-2 font-mono text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={actionLoading}
+                                onClick={handleSetupWebhook}
+                                className="glass-btn-telegram flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap"
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                <span>Webhookni ulash</span>
+                              </button>
+                            </div>
+
+                            {stats.webhookInfo && (
+                              <div className="mt-3 space-y-1 text-[11px] text-[#A2A2B4]">
+                                <div className="flex items-center gap-1.5">
+                                  <CheckCircle2
+                                    className={`h-3.5 w-3.5 ${
+                                      stats.webhookInfo.url ? 'text-emerald-400' : 'text-amber-300'
+                                    }`}
+                                  />
+                                  <span className="truncate font-mono">
+                                    {stats.webhookInfo.url || 'Hozircha ulanmagan'}
+                                  </span>
+                                </div>
+                                <div className="tabular-nums">
+                                  Kutayotgan xabarlar: {stats.webhookInfo.pendingUpdateCount}
+                                  {stats.metrics?.lastBotMs !== null &&
+                                    stats.metrics?.lastBotMs !== undefined && (
+                                      <>
+                                        <span className="mx-1.5 text-white/25">·</span>
+                                        <span>Oxirgi javob: {stats.metrics.lastBotMs} ms</span>
+                                      </>
+                                    )}
+                                </div>
+                                {stats.webhookInfo.lastErrorMessage && (
+                                  <div className="text-[#FFC4CC]">
+                                    Xato: {stats.webhookInfo.lastErrorMessage}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Storage & Backup */}
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/12 bg-white/[0.03] p-4">
+                            <div className="flex items-start gap-2.5 text-xs">
+                              <Database className="mt-0.5 h-4 w-4 shrink-0 text-[#3A95F5]" />
+                              <div>
+                                <div className="font-semibold text-white">
+                                  Vercel Blob:{' '}
+                                  {stats.storageBackend === 'vercel-blob'
+                                    ? 'Ulangan'
+                                    : 'Ulanmagan'}
+                                </div>
+                                <div className="text-[11px] text-[#A2A2B4]">
+                                  Barcha statistika va limitlar zaxira nusxasi.
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={actionLoading}
+                              onClick={handleExportBackupJson}
+                              className="glass-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
+                            >
+                              <Download className="h-3.5 w-3.5 text-[#3A95F5]" />
+                              <span>JSON zaxira</span>
+                            </button>
+                          </div>
+
+                          {actionMsg && (
+                            <p className="rounded-lg border border-white/18 bg-white/[0.06] px-3 py-2 text-xs text-white">
+                              {actionMsg}
+                            </p>
                           )}
                         </div>
 
-                        {/* Vercel Blob Info */}
-                        <div className="flex items-start gap-3 rounded-xl border border-white/12 bg-white/[0.03] p-4 text-xs">
-                          <Database className="mt-0.5 h-4 w-4 shrink-0 text-[#3A95F5]" />
-                          <div className="space-y-1 text-[11px] leading-relaxed text-[#D8D8E4]">
-                            <div className="font-semibold text-white">
-                              Vercel Blob holati:{' '}
-                              {stats.storageBackend === 'vercel-blob' ? 'Ulangan' : 'Ulanmagan'}
+                        {/* Live Preview of Colored Telegram Reply Keyboard */}
+                        <div className="rounded-xl border border-white/12 bg-black/35 p-4 lg:col-span-2">
+                          <h3 className="text-xs font-semibold text-white">
+                            Bot tugmalari ko&apos;rinishi
+                          </h3>
+                          <p className="mt-1 text-[11px] text-[#A2A2B4]">
+                            Telegram chatda ko&apos;k va yashil panel avtomatik chiqadi.
+                          </p>
+                          <div className="mt-3 space-y-1.5 text-[11px] font-semibold text-white">
+                            <div className="rounded-lg bg-[#2D88FF] px-3 py-2 text-center shadow-sm">
+                              🎬 Studiyani ochish
                             </div>
-                            <p className="text-[#A2A2B4]">
-                              Vercel Dashboard → Storage → Create Database → Blob ni ulang. Vercel avtomatik{' '}
-                              <code className="rounded bg-black/40 px-1 py-0.5 font-mono">BLOB_READ_WRITE_TOKEN</code>{' '}
-                              qo&apos;shadi va barcha statistika hamda limitlar doimiy saqlanadi.
-                            </p>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <div className="rounded-lg bg-[#27AE60] px-2 py-2 text-center">
+                                🎥 Mening videolarim
+                              </div>
+                              <div className="rounded-lg bg-[#2D88FF] px-2 py-2 text-center">
+                                📊 Kunlik limit
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <div className="rounded-lg bg-[#2D88FF] px-2 py-2 text-center">
+                                👤 Profil
+                              </div>
+                              <div className="rounded-lg bg-[#27AE60] px-2 py-2 text-center">
+                                🎨 Uslublar
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <div className="rounded-lg bg-[#2D88FF] px-2 py-2 text-center">
+                                ⚙️ Sozlamalar
+                              </div>
+                              <div className="rounded-lg bg-[#2D88FF] px-2 py-2 text-center">
+                                ℹ️ Bot haqida
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5 border-t border-white/10 pt-1.5">
+                              <div className="rounded-lg bg-[#27AE60] px-2 py-2 text-center">
+                                📈 Statistika
+                              </div>
+                              <div className="rounded-lg bg-[#2D88FF] px-2 py-2 text-center">
+                                🛠 Admin panel
+                              </div>
+                            </div>
                           </div>
                         </div>
-
-                        {actionMsg && (
-                          <p className="rounded-lg border border-white/18 bg-white/[0.06] px-3 py-2 text-xs text-white">
-                            {actionMsg}
-                          </p>
-                        )}
                       </div>
                     )}
 
+                    {/* EVENTS TAB */}
                     {tab === 'events' && (
-                      <div className="divide-y divide-white/[0.06] rounded-xl border border-white/12 bg-white/[0.02]">
-                        {stats.events.length === 0 ? (
-                          <p className="px-4 py-8 text-center text-xs text-[#A2A2B4]">
-                            Hozircha voqealar qayd etilmagan.
-                          </p>
-                        ) : (
-                          stats.events.map((ev) => (
-                            <div
-                              key={ev.id}
-                              className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              {id: 'all', label: 'Hammasi'},
+                              {id: 'transcribe', label: 'Whisper'},
+                              {id: 'export', label: 'Eksport'},
+                              {id: 'telegram_send', label: 'Telegram'},
+                              {id: 'limit_hit', label: 'Limit'},
+                              {id: 'bot_start', label: 'Bot /start'},
+                            ] as const
+                          ).map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setEventFilter(f.id)}
+                              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                                eventFilter === f.id
+                                  ? 'glass-card-active text-white'
+                                  : 'border border-white/10 text-[#A2A2B4] hover:text-white'
+                              }`}
                             >
-                              <div className="min-w-0">
-                                <span className="font-medium text-white">
-                                  {EVENT_LABELS[ev.type] || ev.type}
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="divide-y divide-white/[0.06] rounded-xl border border-white/12 bg-white/[0.02]">
+                          {filteredEvents.length === 0 ? (
+                            <p className="px-4 py-10 text-center text-xs text-[#A2A2B4]">
+                              Hozircha voqealar qayd etilmagan.
+                            </p>
+                          ) : (
+                            filteredEvents.map((ev) => (
+                              <div
+                                key={ev.id}
+                                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span
+                                    className={`h-2 w-2 shrink-0 rounded-full ${EVENT_DOT_COLORS[ev.type]}`}
+                                  />
+                                  <div className="min-w-0 truncate">
+                                    <span className="font-medium text-white">
+                                      {EVENT_LABELS[ev.type] || ev.type}
+                                    </span>
+                                    <span className="mx-1.5 text-white/25">·</span>
+                                    <span className="text-[#D8D8E4]">{ev.userName}</span>
+                                    {ev.detail && (
+                                      <span className="ml-1.5 font-mono text-[11px] text-[#8E8E9B]">
+                                        {ev.detail}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <span className="shrink-0 font-mono text-[10px] text-[#8E8E9B] tabular-nums">
+                                  {new Date(ev.at).toLocaleString('uz-UZ', {
+                                    month: '2-digit',
+                                    day: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
                                 </span>
-                                <span className="mx-1.5 text-white/25">·</span>
-                                <span className="text-[#A2A2B4]">{ev.userName}</span>
-                                {ev.detail && (
-                                  <span className="ml-1.5 font-mono text-[11px] text-[#8E8E9B]">
-                                    {ev.detail}
-                                  </span>
-                                )}
                               </div>
-                              <span className="shrink-0 font-mono text-[10px] text-[#8E8E9B] tabular-nums">
-                                {new Date(ev.at).toLocaleString('uz-UZ', {
-                                  month: '2-digit',
-                                  day: '2-digit',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </span>
-                            </div>
-                          ))
-                        )}
+                            ))
+                          )}
+                        </div>
                       </div>
                     )}
                   </>

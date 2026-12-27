@@ -1,0 +1,388 @@
+import {ArrayBufferTarget, Muxer} from 'mp4-muxer';
+import type {ExportFps, ExportResolution, ProjectData} from '../types';
+import {createCameraState, renderKineticFrame} from './canvasRenderer';
+
+export interface FastExportOptions {
+  canvas: HTMLCanvasElement;
+  width: number;
+  height: number;
+  duration: number;
+  resolution: ExportResolution;
+  fps: ExportFps;
+  project: ProjectData;
+  audioUrl: string | null;
+  bgImage: HTMLImageElement | null;
+  baseFileName: string;
+  isCancelled: () => boolean;
+  onProgress: (pct: number, status: string) => void;
+}
+
+export interface FastExportResult {
+  blob: Blob;
+  fileName: string;
+  engine: 'webcodecs';
+  renderSeconds: number;
+  totalFrames: number;
+  effectiveFps: number;
+}
+
+export function getRecommendedBitrate(resolution: ExportResolution, fps: ExportFps): number {
+  const base = resolution === '2k' ? 6_000_000 : resolution === '1080p' ? 3_600_000 : 2_000_000;
+  const fpsMult = fps === 120 ? 1.85 : fps === 60 ? 1.4 : 1;
+  return Math.round(base * fpsMult);
+}
+
+function getAudioCtxCtor(): typeof AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    window.AudioContext ||
+    (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext ||
+    null
+  );
+}
+
+async function pickSupportedVideoConfig(
+  width: number,
+  height: number,
+  fps: number,
+  bitrate: number
+): Promise<VideoEncoderConfig | null> {
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    return null;
+  }
+
+  // Ordered from broad High/Main H.264 levels supporting up to 2K 120fps down to Baseline 720p
+  const codecCandidates = [
+    'avc1.640034', // High L5.2 (supports 2K 120fps)
+    'avc1.640033', // High L5.1 (supports 2K 60fps / 1080p 120fps)
+    'avc1.64002a', // High L4.2 (supports 1080p 60fps)
+    'avc1.4d002a', // Main L4.2
+    'avc1.640028', // High L4.0 (supports 1080p 30fps)
+    'avc1.4d0028', // Main L4.0
+    'avc1.42e01f', // Baseline L3.1 (supports 720p 30fps)
+    'avc1.42001f',
+  ];
+
+  for (const codec of codecCandidates) {
+    const cfg: VideoEncoderConfig = {
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      hardwareAcceleration: 'prefer-hardware',
+      latencyMode: 'quality',
+    };
+    try {
+      const check = await VideoEncoder.isConfigSupported(cfg);
+      if (check.supported) {
+        return check.config || cfg;
+      }
+    } catch {
+      // try next profile
+    }
+  }
+
+  // Retry without hardware preference (allows software encoder fallback in headless/older browsers)
+  for (const codec of codecCandidates) {
+    const cfg: VideoEncoderConfig = {
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+    };
+    try {
+      const check = await VideoEncoder.isConfigSupported(cfg);
+      if (check.supported) {
+        return check.config || cfg;
+      }
+    } catch {
+      // try next profile
+    }
+  }
+
+  return null;
+}
+
+async function pickSupportedAudioConfig(
+  sampleRate: number,
+  numberOfChannels: number
+): Promise<AudioEncoderConfig | null> {
+  if (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined') {
+    return null;
+  }
+  const safeRate = [48000, 44100].includes(sampleRate) ? sampleRate : 48000;
+  const cfg: AudioEncoderConfig = {
+    codec: 'mp4a.40.2',
+    numberOfChannels: Math.min(2, Math.max(1, numberOfChannels)),
+    sampleRate: safeRate,
+    bitrate: 128_000,
+  };
+  try {
+    const check = await AudioEncoder.isConfigSupported(cfg);
+    if (check.supported) return check.config || cfg;
+  } catch {
+    // unsupported
+  }
+  return null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function exportVideoWithWebCodecs(
+  opts: FastExportOptions
+): Promise<FastExportResult | null> {
+  const {
+    canvas,
+    width,
+    height,
+    duration,
+    resolution,
+    fps,
+    project,
+    audioUrl,
+    bgImage,
+    baseFileName,
+    isCancelled,
+    onProgress,
+  } = opts;
+
+  // Ensure even dimensions required by H.264 encoders
+  const safeW = width % 2 === 0 ? width : width - 1;
+  const safeH = height % 2 === 0 ? height : height - 1;
+  const bitrate = getRecommendedBitrate(resolution, fps);
+
+  const videoConfig = await pickSupportedVideoConfig(safeW, safeH, fps, bitrate);
+  if (!videoConfig) return null;
+
+  // Optional audio decoding + WebCodecs AAC support check
+  let decodedAudio: AudioBuffer | null = null;
+  let audioConfig: AudioEncoderConfig | null = null;
+
+  if (audioUrl) {
+    try {
+      onProgress(2, 'Audio tayyorlanmoqda...');
+      const res = await fetch(audioUrl);
+      if (res.ok) {
+        const rawBuf = await res.arrayBuffer();
+        const Ctor = getAudioCtxCtor();
+        if (Ctor) {
+          const tempCtx = new Ctor();
+          try {
+            decodedAudio = await tempCtx.decodeAudioData(rawBuf.slice(0));
+          } finally {
+            tempCtx.close().catch(() => {});
+          }
+          if (decodedAudio) {
+            audioConfig = await pickSupportedAudioConfig(
+              decodedAudio.sampleRate,
+              decodedAudio.numberOfChannels
+            );
+            // If browser has audio track but lacks AAC AudioEncoder, fall back to MediaRecorder so audio is preserved!
+            if (!audioConfig) {
+              return null;
+            }
+          }
+        }
+      }
+    } catch {
+      // Proceed video-only if audio decode fails
+      decodedAudio = null;
+      audioConfig = null;
+    }
+  }
+
+  if (isCancelled()) return null;
+
+  canvas.width = safeW;
+  canvas.height = safeH;
+  const ctx = canvas.getContext('2d', {alpha: false});
+  if (!ctx) return null;
+
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({
+    target,
+    video: {
+      codec: 'avc',
+      width: safeW,
+      height: safeH,
+      frameRate: fps,
+    },
+    ...(audioConfig
+      ? {
+          audio: {
+            codec: 'aac',
+            numberOfChannels: audioConfig.numberOfChannels,
+            sampleRate: audioConfig.sampleRate,
+          },
+        }
+      : {}),
+    fastStart: 'in-memory',
+  });
+
+  let encoderError: Error | null = null;
+
+  const videoEncoder = new VideoEncoder({
+    output: (chunk, meta) => {
+      muxer.addVideoChunk(chunk, meta);
+    },
+    error: (err) => {
+      encoderError = err instanceof Error ? err : new Error(String(err));
+    },
+  });
+  videoEncoder.configure(videoConfig);
+
+  let audioEncoder: AudioEncoder | null = null;
+  if (audioConfig && decodedAudio) {
+    audioEncoder = new AudioEncoder({
+      output: (chunk, meta) => {
+        muxer.addAudioChunk(chunk, meta);
+      },
+      error: (err) => {
+        encoderError = err instanceof Error ? err : new Error(String(err));
+      },
+    });
+    audioEncoder.configure(audioConfig);
+  }
+
+  const startWall = performance.now();
+
+  try {
+    // 1. Encode full audio track offline in ultra-fast planar chunks
+    if (audioEncoder && decodedAudio && audioConfig) {
+      onProgress(6, 'Audio kodlanmoqda (tezkor)...');
+      const channels = audioConfig.numberOfChannels;
+      const sampleRate = decodedAudio.sampleRate;
+      const maxFrames = Math.min(decodedAudio.length, Math.ceil(duration * sampleRate));
+      const chunkSize = 4096;
+
+      for (let offset = 0; offset < maxFrames; offset += chunkSize) {
+        if (isCancelled() || encoderError) break;
+        const frameCount = Math.min(chunkSize, maxFrames - offset);
+        const planar = new Float32Array(frameCount * channels);
+        for (let ch = 0; ch < channels; ch += 1) {
+          const src = decodedAudio.getChannelData(Math.min(ch, decodedAudio.numberOfChannels - 1));
+          planar.set(src.subarray(offset, offset + frameCount), ch * frameCount);
+        }
+        const timestampUs = Math.round((offset / sampleRate) * 1_000_000);
+        const audioData = new AudioData({
+          format: 'f32-planar',
+          sampleRate,
+          numberOfFrames: frameCount,
+          numberOfChannels: channels,
+          timestamp: timestampUs,
+          data: planar,
+        });
+        audioEncoder.encode(audioData);
+        audioData.close();
+
+        if (audioEncoder.encodeQueueSize > 16) {
+          await sleep(1);
+        }
+      }
+
+      if (!isCancelled() && !encoderError) {
+        await audioEncoder.flush();
+      }
+      audioEncoder.close();
+      audioEncoder = null;
+    }
+
+    if (isCancelled()) return null;
+    if (encoderError) throw encoderError;
+
+    // 2. Render & encode video frames offline as fast as CPU/GPU allows (NO real-time wait!)
+    const totalFrames = Math.max(1, Math.ceil(duration * fps));
+    const frameDurationUs = Math.round(1_000_000 / fps);
+    const keyframeInterval = Math.max(30, fps * 2);
+    const dt = 1 / fps;
+    const camera = createCameraState();
+    const uiYieldStep = fps >= 120 ? 6 : fps >= 60 ? 4 : 3;
+
+    onProgress(12, `Tezkor render (${resolution.toUpperCase()} · ${fps} fps)...`);
+
+    for (let i = 0; i < totalFrames; i += 1) {
+      if (isCancelled()) return null;
+      if (encoderError) throw encoderError;
+
+      const t = i / fps;
+      renderKineticFrame({
+        ctx,
+        width: safeW,
+        height: safeH,
+        time: t,
+        dt,
+        duration,
+        fileName: project.fileName,
+        lines: project.lines,
+        settings: project.settings,
+        camera,
+        snapCamera: i === 0,
+        bgImage,
+      });
+
+      const timestampUs = Math.round(i * frameDurationUs);
+      const frame = new VideoFrame(canvas, {
+        timestamp: timestampUs,
+        duration: frameDurationUs,
+      });
+      videoEncoder.encode(frame, {keyFrame: i % keyframeInterval === 0});
+      frame.close();
+
+      while (videoEncoder.encodeQueueSize > 8) {
+        await sleep(2);
+        if (isCancelled()) return null;
+        if (encoderError) throw encoderError;
+      }
+
+      if (i % uiYieldStep === 0 || i === totalFrames - 1) {
+        const pct = 12 + Math.round(((i + 1) / totalFrames) * 85);
+        const elapsedSec = Math.max(0.1, (performance.now() - startWall) / 1000);
+        const speed = Math.round((i + 1) / elapsedSec);
+        onProgress(pct, `Tezkor render: ${i + 1}/${totalFrames} kadr (${speed} kadr/s)`);
+        await sleep(0);
+      }
+    }
+
+    if (isCancelled()) return null;
+    onProgress(98, 'MP4 fayl yig\'ilmoqda...');
+    await videoEncoder.flush();
+    videoEncoder.close();
+
+    if (encoderError) throw encoderError;
+
+    muxer.finalize();
+    const blob = new Blob([target.buffer], {type: 'video/mp4'});
+    if (blob.size < 1024) return null;
+
+    const renderSeconds = Number(((performance.now() - startWall) / 1000).toFixed(1));
+    const effectiveFps = Math.round(totalFrames / Math.max(0.1, renderSeconds));
+    const fileName = `${baseFileName}_${project.settings.aspectRatio.replace(':', 'x')}_${resolution}_${fps}fps.mp4`;
+
+    return {
+      blob,
+      fileName,
+      engine: 'webcodecs',
+      renderSeconds,
+      totalFrames,
+      effectiveFps,
+    };
+  } catch {
+    try {
+      videoEncoder.close();
+    } catch {
+      // ignore
+    }
+    if (audioEncoder) {
+      try {
+        audioEncoder.close();
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+}

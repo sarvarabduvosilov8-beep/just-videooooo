@@ -17,6 +17,15 @@ export async function readJsonSafe<T>(
     };
   }
 
+  if (res.status === 413) {
+    return {
+      ok: false,
+      status: 413,
+      data: null,
+      error: "Fayl hajmi server limitidan (Vercel'da ~4 MB) oshib ketdi. Qisqaroq audio/video yoki 720p sifatni tanlang.",
+    };
+  }
+
   const looksLikeHtml = trimmed.startsWith('<!') || trimmed.startsWith('<html') || trimmed.startsWith('<HTML');
   if (looksLikeHtml) {
     return {

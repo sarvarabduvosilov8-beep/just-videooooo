@@ -91,10 +91,13 @@ export interface TranscriptionResult {
   segments: RawGroqSegment[];
 }
 
+export type ExportResolution = '720p' | '1080p' | '2k';
+export type ExportFps = 30 | 60 | 120;
+
 export interface ExportQuality {
-  id: '720p' | '1080p';
+  id: ExportResolution;
   label: string;
-  fps: 30 | 60;
+  fps: ExportFps;
 }
 
 export interface ServerStatus {
@@ -136,6 +139,7 @@ export interface AdminUserRow {
   totalTranscriptions: number;
   totalExports: number;
   totalTelegramSends: number;
+  firstSeenAt?: number;
   lastSeenAt: number;
 }
 
@@ -180,4 +184,16 @@ export interface AdminStatsPayload {
     lastErrorMessage?: string;
   } | null;
   miniAppUrl: string;
+  system?: {
+    groqConfigured: boolean;
+    telegramConfigured: boolean;
+    blobConfigured: boolean;
+    telegramAdminConfigured: boolean;
+    envPasswordActive: boolean;
+  };
+  metrics?: {
+    avgBotMs: number | null;
+    lastBotMs: number | null;
+    botReplies: number;
+  };
 }

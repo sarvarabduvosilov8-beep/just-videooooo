@@ -3,6 +3,7 @@ import multer from 'multer';
 import path from 'path';
 import {
   ensureDailyBucket,
+  getBotLatencySummary,
   getEnvAdminPassword,
   getLast7DayKeys,
   getOrCreateUser,
@@ -18,14 +19,14 @@ import {
   verifyAdminToken,
   verifyPasswordScrypt,
   verifyTelegramInitData,
-} from './store.js';
+} from './store.ts';
 import {
   configureTelegramWebhook,
   fetchTelegramWebhookInfo,
   getMiniAppUrl,
   handleTelegramWebhookUpdate,
   normalizeHttpsUrl,
-} from './telegramBot.js';
+} from './telegramBot.ts';
 
 const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -700,6 +701,14 @@ export function attachApiRoutes(app: express.Express): void {
       events: [...store.events].reverse().slice(0, 40),
       webhookInfo,
       miniAppUrl: getMiniAppUrl(),
+      system: {
+        groqConfigured: Boolean((process.env.GROQ_API_KEY || '').trim()),
+        telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+        blobConfigured: getStorageBackend() === 'vercel-blob',
+        telegramAdminConfigured: Boolean((process.env.TELEGRAM_ADMIN_ID || '').trim()),
+        envPasswordActive: getEnvAdminPassword().length > 0,
+      },
+      metrics: getBotLatencySummary(store),
     });
   });
 
@@ -728,6 +737,28 @@ export function attachApiRoutes(app: express.Express): void {
     }
     await saveStore(store);
     res.json({ok: true, user});
+  });
+
+  app.delete('/api/admin/users/:userId', requireAdmin, async (req, res) => {
+    const store = await loadStore(true);
+    if (!store.users[req.params.userId]) {
+      res.status(404).json({error: 'Foydalanuvchi topilmadi.'});
+      return;
+    }
+    delete store.users[req.params.userId];
+    await saveStore(store);
+    res.json({ok: true});
+  });
+
+  app.get('/api/admin/export', requireAdmin, async (_req, res) => {
+    const store = await loadStore(true);
+    const {adminCredential: _omit, ...safeSnapshot} = store;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="kodlyric_backup_${getTodayKey()}.json"`
+    );
+    res.send(JSON.stringify(safeSnapshot, null, 2));
   });
 
   app.post('/api/admin/webhook', requireAdmin, async (req, res) => {

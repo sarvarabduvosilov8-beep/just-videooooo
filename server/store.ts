@@ -69,6 +69,10 @@ export interface AppStore {
       activeUsers: string[];
     }
   >;
+  metrics?: {
+    botLatenciesMs: number[];
+    botReplies: number;
+  };
 }
 
 function createDefaultStore(): AppStore {
@@ -89,6 +93,10 @@ function createDefaultStore(): AppStore {
       aspectRatios: {'9:16': 0, '16:9': 0, '1:1': 0},
     },
     daily: {},
+    metrics: {
+      botLatenciesMs: [],
+      botReplies: 0,
+    },
   };
 }
 
@@ -116,7 +124,8 @@ export function getStorageBackend(): 'vercel-blob' | 'local-file' {
 }
 
 let memoryCache: {store: AppStore; loadedAt: number} | null = null;
-const CACHE_TTL_MS = 2500;
+// 30s RAM cache keeps Telegram bot replies under 500ms by skipping repeat Blob reads
+const CACHE_TTL_MS = 30_000;
 
 function readLocalFile(): AppStore {
   for (const filePath of [LOCAL_STORE_PATH, TMP_STORE_PATH]) {
@@ -189,6 +198,12 @@ export async function loadStore(forceRefresh = false): Promise<AppStore> {
   loaded.users = loaded.users || {};
   loaded.events = Array.isArray(loaded.events) ? loaded.events : [];
   loaded.daily = loaded.daily || {};
+  loaded.metrics = {
+    botLatenciesMs: Array.isArray(loaded.metrics?.botLatenciesMs)
+      ? loaded.metrics.botLatenciesMs.slice(-20)
+      : [],
+    botReplies: Number(loaded.metrics?.botReplies || 0),
+  };
 
   memoryCache = {store: loaded, loadedAt: Date.now()};
   return loaded;
@@ -297,6 +312,35 @@ export function pushEvent(
     id: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     at: Date.now(),
   });
+}
+
+export function recordBotLatency(store: AppStore, elapsedMs: number): void {
+  if (!store.metrics) {
+    store.metrics = {botLatenciesMs: [], botReplies: 0};
+  }
+  const safeMs = Math.max(1, Math.round(elapsedMs));
+  store.metrics.botLatenciesMs.push(safeMs);
+  if (store.metrics.botLatenciesMs.length > 20) {
+    store.metrics.botLatenciesMs = store.metrics.botLatenciesMs.slice(-20);
+  }
+  store.metrics.botReplies += 1;
+}
+
+export function getBotLatencySummary(store: AppStore): {
+  avgBotMs: number | null;
+  lastBotMs: number | null;
+  botReplies: number;
+} {
+  const arr = store.metrics?.botLatenciesMs || [];
+  if (arr.length === 0) {
+    return {avgBotMs: null, lastBotMs: null, botReplies: store.metrics?.botReplies || 0};
+  }
+  const sum = arr.reduce((acc, v) => acc + v, 0);
+  return {
+    avgBotMs: Math.round(sum / arr.length),
+    lastBotMs: arr[arr.length - 1],
+    botReplies: store.metrics?.botReplies || arr.length,
+  };
 }
 
 export function getQuotaSnapshot(store: AppStore, user: StoredUser, isAdminBypass = false) {
