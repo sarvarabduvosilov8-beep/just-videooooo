@@ -413,20 +413,13 @@ function drawTimedBlock(
       const cell = row.cells[c];
       const isActive = activeToken >= 0 && cell.tokenIndex === activeToken && cell.color !== 'muted' && cell.color !== 'punct';
       const css = isActive ? '#ffffff' : colorToCss(cell.color, accent, secondary);
-      // active word: draw accent glow underneath in accent colour, white on top
+      // active word: sung word glows in the accent colour
       if (isActive) {
         ctx.save();
-        ctx.globalAlpha = alpha * 0.95;
+        ctx.globalAlpha = alpha;
         ctx.fillStyle = rgba(accent, 1);
         ctx.shadowColor = rgba(accent, 1);
         ctx.shadowBlur = glow * 2.2;
-        ctx.fillText(cell.ch, x, y);
-        ctx.restore();
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = '#ffffff';
-        ctx.shadowColor = rgba(accent, 0.95);
-        ctx.shadowBlur = glow * 1.2;
         ctx.fillText(cell.ch, x, y);
         ctx.restore();
       } else if (css === runColor && runColor !== '') {
@@ -1577,7 +1570,7 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
         if (isAct) {
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = rgba(accent, 1);
           ctx.shadowColor = rgba(accent, 0.95);
           ctx.shadowBlur = glow * 1.6;
           ctx.fillText(cell.ch, x, rowY + r * lineH);
@@ -1733,7 +1726,7 @@ function renderNeonTerminal(p: CodeTemplateFrameParams): void {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
         if (isAct) {
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = rgba(accent, 1);
           ctx.shadowColor = rgba(accent, 0.95);
           ctx.shadowBlur = glow * 1.5;
         } else {

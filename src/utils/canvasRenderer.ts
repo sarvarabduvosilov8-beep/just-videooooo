@@ -186,6 +186,8 @@ function resolveColor(role: TokenRole | 'punctuation', settings: VisualSettings)
 interface VisiblePiece {
   text: string;
   role: TokenRole | 'punctuation';
+  /** True for the word that is being sung right now (word-by-word sync highlight) */
+  active?: boolean;
 }
 
 function slicePiecesAtTime(
@@ -202,19 +204,25 @@ function slicePiecesAtTime(
     totalChars += p.text.length;
     if (time < p.start) continue;
 
+    const isActivePiece =
+      p.tokenIndex >= 0 &&
+      p.end > p.start + 0.04 &&
+      time >= p.start - 0.02 &&
+      time <= p.end + 0.06;
+
     if (time >= p.end || p.end <= p.start) {
-      visible.push({text: p.text, role: p.role});
+      visible.push({text: p.text, role: p.role, active: isActivePiece});
       fullChars += p.text.length;
     } else {
       isTyping = true;
       if (typingMode === 'word') {
-        visible.push({text: p.text, role: p.role});
+        visible.push({text: p.text, role: p.role, active: isActivePiece});
         fullChars += p.text.length;
       } else {
         const ratio = clamp((time - p.start) / (p.end - p.start), 0, 1);
         const chars = Math.max(1, Math.ceil(ratio * p.text.length));
         const sliced = p.text.slice(0, chars);
-        visible.push({text: sliced, role: p.role});
+        visible.push({text: sliced, role: p.role, active: isActivePiece});
         fullChars += sliced.length;
       }
     }
@@ -733,8 +741,18 @@ export function renderKineticFrame(params: RenderFrameParams): void {
     ctx.save();
     ctx.globalAlpha = lineOpacity;
     for (const part of sliced.visible) {
-      ctx.fillStyle = resolveColor(part.role, settings);
-      ctx.fillText(part.text, drawX, sy);
+      if (part.active) {
+        // Word-by-word sync: the word being sung glows in the accent colour
+        ctx.save();
+        ctx.fillStyle = settings.accentColor;
+        ctx.shadowColor = settings.accentColor;
+        ctx.shadowBlur = Math.max(8, Math.round(22 * settings.glowIntensity * scale));
+        ctx.fillText(part.text, drawX, sy);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = resolveColor(part.role, settings);
+        ctx.fillText(part.text, drawX, sy);
+      }
       drawX += ctx.measureText(part.text).width;
     }
     ctx.restore();
