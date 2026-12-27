@@ -1,0 +1,6 @@
+{
+  "name": "KodLyric Studio",
+  "description": "Groq Whisper yordamida audioni avtomatik matnga o'girib, Visual Code, JS kod va Terminal uslublarida kinetik subtitrli videolar yasaydigan veb-studiya.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

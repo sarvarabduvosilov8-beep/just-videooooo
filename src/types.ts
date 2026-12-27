@@ -1,0 +1,112 @@
+export type ThemeMode = 'js-code' | 'visual-code' | 'terminal';
+
+export type AspectRatio = '9:16' | '16:9' | '1:1';
+
+export type LineKind = 'comment' | 'code' | 'plain';
+
+export type TokenRole = 'normal' | 'accent' | 'argument' | 'muted' | 'keyword';
+
+export type TranscriptionLang = 'auto' | 'uz' | 'en' | 'ru' | 'tr' | 'kk';
+
+export interface WordToken {
+  id: string;
+  text: string;
+  start: number;
+  end: number;
+  role: TokenRole;
+}
+
+export interface LyricLine {
+  id: string;
+  kind: LineKind;
+  start: number;
+  end: number;
+  tokens: WordToken[];
+  /** Optional raw human text before JS code formatting */
+  rawText?: string;
+}
+
+export interface VisualSettings {
+  theme: ThemeMode;
+  aspectRatio: AspectRatio;
+  fontSize: number;
+  accentColor: string;
+  argColor: string;
+  cursorLabel: string;
+  showCursorLabel: boolean;
+  showHeaderBar: boolean;
+  showLineNumbers: boolean;
+  glowIntensity: number; // 0 to 1
+  grainIntensity: number; // 0 to 1
+  cameraZoom: number; // 0.8 to 1.8
+  cameraFollow: boolean;
+  typingMode: 'char' | 'word';
+  outroEnabled: boolean;
+  outroDuration: number; // seconds after last line
+  outroTitle: string;
+  outroSubtitle: string;
+  /** Custom video background image settings */
+  bgImageBlur: number; // 0 to 24 px
+  bgImageDim: number; // 0 to 0.92 darkness scrim
+  bgImageScale: number; // 1.0 to 1.35 zoom
+  bgImageKenBurns: boolean;
+  bgFrameOpacity: number; // 0.35 to 1.0 translucency for VSCode/Terminal windows over photo
+}
+
+export interface ProjectData {
+  id: string;
+  name: string;
+  fileName: string;
+  audioName: string;
+  audioSourceType: 'demo' | 'indexeddb' | 'none';
+  audioMimeType?: string;
+  bgImageSourceType?: 'indexeddb' | 'none';
+  bgImageName?: string;
+  duration: number;
+  language: TranscriptionLang;
+  lines: LyricLine[];
+  settings: VisualSettings;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RawGroqWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
+export interface RawGroqSegment {
+  id: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface TranscriptionResult {
+  text: string;
+  language: string;
+  duration: number;
+  words: RawGroqWord[];
+  segments: RawGroqSegment[];
+}
+
+export interface ExportQuality {
+  id: '720p' | '1080p';
+  label: string;
+  fps: 30 | 60;
+}
+
+export interface ServerStatus {
+  groqConfigured: boolean;
+  telegramConfigured: boolean;
+  maxUploadBytes: number;
+  model: string;
+}
+
+export interface TelegramUserInfo {
+  id: number;
+  first_name: string;
+  last_name?: string;
+  username?: string;
+}
