@@ -1,3 +1,5 @@
+import {del} from '@vercel/blob';
+import {handleUpload, type HandleUploadBody} from '@vercel/blob/client';
 import express from 'express';
 import multer from 'multer';
 import path from 'path';
@@ -70,15 +72,64 @@ interface GroqResponse {
   error?: {message?: string};
 }
 
-function sanitizeFilename(name: string): string {
-  const base = path.basename(name || 'audio.mp3').replace(/[^\w.-]/g, '_');
-  return base.slice(0, 120) || 'audio.mp3';
+function sanitizeFilename(name: string, fallback = 'audio.mp3'): string {
+  const base = path.basename(name || fallback).replace(/[^\w.-]/g, '_');
+  const collapsed = base.replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+  return (collapsed || fallback).slice(0, 120);
 }
 
 function sanitizeClientId(raw: string): string {
   const clean = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
   return clean || 'anonymous';
 }
+
+function isAllowedTempBlobUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (!parsed.hostname.endsWith('.public.blob.vercel-storage.com')) return false;
+    if (!parsed.pathname.includes('/kodlyric-tmp/')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchTempBlobBuffer(blobUrl: string, maxBytes: number): Promise<Buffer> {
+  if (!isAllowedTempBlobUrl(blobUrl)) {
+    throw new Error("Noto'g'ri yoki ruxsat etilmagan fayl havolasi.");
+  }
+  const resp = await fetch(blobUrl, {cache: 'no-store'});
+  if (!resp.ok) {
+    throw new Error(`Yuklangan faylni o'qib bo'lmadi (HTTP ${resp.status}).`);
+  }
+  const lenHeader = Number(resp.headers.get('content-length') || 0);
+  if (lenHeader > maxBytes) {
+    throw new Error(`Fayl hajmi ruxsat etilgan limitdan (${Math.round(maxBytes / (1024 * 1024))} MB) oshdi.`);
+  }
+  const ab = await resp.arrayBuffer();
+  if (ab.byteLength > maxBytes) {
+    throw new Error(`Fayl hajmi ruxsat etilgan limitdan (${Math.round(maxBytes / (1024 * 1024))} MB) oshdi.`);
+  }
+  return Buffer.from(ab);
+}
+
+const ALLOWED_DIRECT_UPLOAD_TYPES = [
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/m4a',
+  'audio/ogg',
+  'audio/flac',
+  'audio/webm',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'application/octet-stream',
+];
 
 function buildFallbackWords(segments: GroqSegment[]): GroqWord[] {
   const fallback: GroqWord[] = [];
@@ -181,6 +232,9 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
 export function attachApiRoutes(app: express.Express): void {
   app.use(express.json({limit: '2mb'}));
 
+  const rawAudioParser = express.raw({type: 'application/octet-stream', limit: MAX_UPLOAD_BYTES});
+  const rawVideoParser = express.raw({type: 'application/octet-stream', limit: MAX_VIDEO_TELEGRAM_BYTES});
+
   app.get('/api/status', async (_req, res) => {
     const store = await loadStore();
     const hasEnvAdmin = getEnvAdminPassword().length > 0;
@@ -196,6 +250,43 @@ export function attachApiRoutes(app: express.Express): void {
       maxUploadBytes: MAX_UPLOAD_BYTES,
       model: 'whisper-large-v3-turbo',
     });
+  });
+
+  // Vercel Blob direct client upload token endpoint (bypasses Vercel 4.5 MB serverless body limit!)
+  app.post('/api/blob/upload-token', async (req, res) => {
+    if (getStorageBackend() !== 'vercel-blob') {
+      res.status(503).json({
+        error: "BLOB_READ_WRITE_TOKEN sozlanmagan. Vercel Storage → Blob ni ulang.",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as HandleUploadBody;
+      const jsonResponse = await handleUpload({
+        body,
+        request: req,
+        onBeforeGenerateToken: async (pathname) => {
+          if (!pathname.startsWith('kodlyric-tmp/')) {
+            throw new Error("Faqat vaqtinchalik 'kodlyric-tmp/' papkasiga yuklash mumkin.");
+          }
+          return {
+            allowedContentTypes: ALLOWED_DIRECT_UPLOAD_TYPES,
+            maximumSizeInBytes: MAX_VIDEO_TELEGRAM_BYTES,
+            addRandomSuffix: true,
+            allowOverwrite: false,
+            validUntil: Date.now() + 10 * 60 * 1000,
+          };
+        },
+        onUploadCompleted: async () => {
+          // Temporary files are immediately fetched & deleted inside /api/transcribe or /api/telegram/send-video
+        },
+      });
+      res.json(jsonResponse);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Blob upload token xatoligi.';
+      res.status(400).json({error: msg});
+    }
   });
 
   // Current user's daily quota snapshot
@@ -283,21 +374,16 @@ export function attachApiRoutes(app: express.Express): void {
     res.json({ok: true});
   });
 
-  // Telegram Mini App -> Bot sendVideo route (with HMAC verification + quota tracking)
+  // Telegram Mini App -> Bot sendVideo route (supports raw binary OR multipart + HMAC verification)
   app.post('/api/telegram/send-video', (req, res) => {
-    videoUpload.single('video')(req, res, async (uploadErr: unknown) => {
-      if (uploadErr) {
-        if (uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE') {
-          res.status(413).json({
-            error: 'Video hajmi Telegram limiti (48 MB) dan oshib ketdi. 720p sifatni tanlang.',
-          });
-          return;
-        }
-        const message = uploadErr instanceof Error ? uploadErr.message : 'Video yuklashda xatolik.';
-        res.status(400).json({error: message});
-        return;
-      }
-
+    const handleSendVideo = async (
+      fileBuf: Buffer | null,
+      origName: string,
+      origMime: string,
+      initDataRaw: string,
+      countQuotaRaw: string,
+      captionRaw: string
+    ) => {
       const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
       if (!botToken) {
         res.status(503).json({
@@ -307,13 +393,12 @@ export function attachApiRoutes(app: express.Express): void {
         return;
       }
 
-      const file = req.file;
-      if (!file || !file.buffer || file.buffer.length === 0) {
-        res.status(400).json({error: 'Video fayl topilmadi.'});
+      if (!fileBuf || fileBuf.length === 0) {
+        res.status(400).json({error: 'Video fayl topilmadi (0 bayt). Qayta urinib ko\'ring.'});
         return;
       }
 
-      const initData = typeof req.body?.initData === 'string' ? req.body.initData.trim() : '';
+      const initData = initDataRaw.trim();
       const verified = verifyTelegramInitData(initData, botToken);
       if (!verified.valid || !verified.user) {
         res.status(401).json({
@@ -337,7 +422,7 @@ export function attachApiRoutes(app: express.Express): void {
       const bucket = ensureDailyBucket(store, today);
       if (!bucket.activeUsers.includes(user.id)) bucket.activeUsers.push(user.id);
 
-      const skipCount = req.body?.countQuota === 'false';
+      const skipCount = countQuotaRaw === 'false';
       if (!skipCount && !quota.unlimited && quota.used >= quota.limit) {
         store.totals.limitHits += 1;
         bucket.limitHits += 1;
@@ -356,16 +441,13 @@ export function attachApiRoutes(app: express.Express): void {
         return;
       }
 
-      const caption =
-        typeof req.body?.caption === 'string'
-          ? req.body.caption.trim().slice(0, 900)
-          : '🎬 KodLyric Studio orqali tayyorlandi';
+      const caption = captionRaw.trim().slice(0, 900) || '🎬 KodLyric Studio orqali tayyorlandi';
 
       try {
         const tgForm = new FormData();
-        const safeName = sanitizeFilename(file.originalname || 'kodlyric_video.mp4');
-        const mimeType = file.mimetype && file.mimetype.startsWith('video/') ? file.mimetype : 'video/mp4';
-        const uint8 = new Uint8Array(file.buffer);
+        const safeName = sanitizeFilename(origName, 'kodlyric_video.mp4');
+        const mimeType = origMime && origMime.startsWith('video/') ? origMime : 'video/mp4';
+        const uint8 = new Uint8Array(fileBuf);
         const blob = new Blob([uint8], {type: mimeType});
 
         tgForm.append('chat_id', String(verified.user.id));
@@ -416,24 +498,95 @@ export function attachApiRoutes(app: express.Express): void {
         const msg = err instanceof Error ? err.message : 'Telegram bilan ulanishda xatolik.';
         res.status(500).json({error: msg});
       }
-    });
-  });
+    };
 
-  // Groq Whisper transcription route (enforces daily limit unless Admin)
-  app.post('/api/transcribe', (req, res) => {
-    upload.single('file')(req, res, async (uploadErr: unknown) => {
+    const ct = (req.header('content-type') || '').toLowerCase();
+    if (ct.includes('application/json') && typeof req.body?.blobUrl === 'string') {
+      const blobUrl = req.body.blobUrl.trim();
+      void (async () => {
+        try {
+          const buf = await fetchTempBlobBuffer(blobUrl, MAX_VIDEO_TELEGRAM_BYTES);
+          await handleSendVideo(
+            buf,
+            typeof req.body?.fileName === 'string' ? req.body.fileName : 'kodlyric_video.mp4',
+            typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'video/mp4',
+            typeof req.body?.initData === 'string' ? req.body.initData : req.header('x-telegram-init-data') || '',
+            req.body?.countQuota === false || req.body?.countQuota === 'false' ? 'false' : 'true',
+            typeof req.body?.caption === 'string' ? req.body.caption : ''
+          );
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Blob videoni olishda xatolik.';
+          if (!res.headersSent) res.status(400).json({error: msg});
+        } finally {
+          if (isAllowedTempBlobUrl(blobUrl)) {
+            await del(blobUrl).catch(() => {});
+          }
+        }
+      })();
+      return;
+    }
+
+    if (ct.includes('application/octet-stream')) {
+      rawVideoParser(req, res, (rawErr: unknown) => {
+        if (rawErr) {
+          res.status(413).json({error: 'Video hajmi ruxsat etilgan limitdan oshdi.'});
+          return;
+        }
+        const buf = Buffer.isBuffer(req.body) ? req.body : null;
+        const captionHeader = req.header('x-video-caption') || '';
+        let decodedCaption = '🎬 KodLyric Studio';
+        try {
+          if (captionHeader) decodedCaption = decodeURIComponent(captionHeader);
+        } catch {
+          decodedCaption = '🎬 KodLyric Studio';
+        }
+        handleSendVideo(
+          buf,
+          req.header('x-file-name') || 'kodlyric_video.mp4',
+          req.header('x-file-mime') || 'video/mp4',
+          req.header('x-telegram-init-data') || '',
+          req.header('x-count-quota') || 'true',
+          decodedCaption
+        );
+      });
+      return;
+    }
+
+    videoUpload.single('video')(req, res, (uploadErr: unknown) => {
       if (uploadErr) {
         if (uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE') {
           res.status(413).json({
-            error: 'Fayl hajmi 25 MB dan oshmasligi kerak. Kichikroq audio yoki qisqaroq parcha yuklang.',
+            error: 'Video hajmi Telegram limiti (48 MB) dan oshib ketdi. 720p sifatni tanlang.',
           });
           return;
         }
-        const message = uploadErr instanceof Error ? uploadErr.message : 'Faylni yuklashda xatolik yuz berdi.';
+        const message = uploadErr instanceof Error ? uploadErr.message : 'Video yuklashda xatolik.';
         res.status(400).json({error: message});
         return;
       }
 
+      const file = req.file;
+      handleSendVideo(
+        file?.buffer || null,
+        file?.originalname || 'kodlyric_video.mp4',
+        file?.mimetype || 'video/mp4',
+        typeof req.body?.initData === 'string' ? req.body.initData : '',
+        typeof req.body?.countQuota === 'string' ? req.body.countQuota : 'true',
+        typeof req.body?.caption === 'string' ? req.body.caption : ''
+      );
+    });
+  });
+
+  // Groq Whisper transcription route (supports BOTH raw binary octet-stream AND multipart/form-data)
+  app.post('/api/transcribe', (req, res) => {
+    const processAudioBuffer = async (
+      fileBuf: Buffer | null,
+      origName: string,
+      origMime: string,
+      requestedLangRaw: string,
+      promptRaw: string,
+      bodyInitData: string
+    ) => {
       const apiKey = (process.env.GROQ_API_KEY || '').trim();
       if (!apiKey) {
         res.status(503).json({
@@ -444,14 +597,15 @@ export function attachApiRoutes(app: express.Express): void {
         return;
       }
 
-      const file = req.file;
-      if (!file || !file.buffer || file.buffer.length === 0) {
-        res.status(400).json({error: 'Audio yoki video fayl tanlanmadi.'});
+      if (!fileBuf || fileBuf.length === 0) {
+        res.status(400).json({
+          error:
+            "Audio yoki video fayl bo'sh keldi (0 bayt). Faylni qaytadan tanlab ko'ring yoki kichikroq MP3/M4A yuklang.",
+        });
         return;
       }
 
       const store = await loadStore();
-      const bodyInitData = typeof req.body?.initData === 'string' ? req.body.initData : '';
       const actor = resolveActor(req, bodyInitData);
       const user = getOrCreateUser(store, actor);
       const quota = getQuotaSnapshot(store, user, actor.isAdminBypass);
@@ -479,9 +633,12 @@ export function attachApiRoutes(app: express.Express): void {
 
       try {
         const formData = new FormData();
-        const safeName = sanitizeFilename(file.originalname);
-        const mimeType = file.mimetype && file.mimetype !== 'application/octet-stream' ? file.mimetype : 'audio/mpeg';
-        const uint8 = new Uint8Array(file.buffer);
+        const safeName = sanitizeFilename(origName, 'audio.mp3');
+        const mimeType =
+          origMime && origMime !== 'application/octet-stream' && (origMime.startsWith('audio/') || origMime.startsWith('video/'))
+            ? origMime
+            : 'audio/mpeg';
+        const uint8 = new Uint8Array(fileBuf);
         const blob = new Blob([uint8], {type: mimeType});
 
         formData.append('file', blob, safeName);
@@ -490,12 +647,12 @@ export function attachApiRoutes(app: express.Express): void {
         formData.append('timestamp_granularities[]', 'word');
         formData.append('timestamp_granularities[]', 'segment');
 
-        const requestedLang = typeof req.body?.language === 'string' ? req.body.language.trim().toLowerCase() : '';
+        const requestedLang = requestedLangRaw.trim().toLowerCase();
         if (requestedLang && requestedLang !== 'auto' && ALLOWED_LANGUAGES.has(requestedLang)) {
           formData.append('language', requestedLang);
         }
 
-        const promptHint = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 220) : '';
+        const promptHint = promptRaw.trim().slice(0, 220);
         if (promptHint) {
           formData.append('prompt', promptHint);
         }
@@ -560,7 +717,6 @@ export function attachApiRoutes(app: express.Express): void {
           Number(data.duration) ||
           (words.length > 0 ? words[words.length - 1].end : segments.length > 0 ? segments[segments.length - 1].end : 0);
 
-        // Log usage on successful transcription
         user.totalTranscriptions += 1;
         store.totals.transcriptions += 1;
         bucket.transcriptions += 1;
@@ -584,6 +740,79 @@ export function attachApiRoutes(app: express.Express): void {
         const message = err instanceof Error ? err.message : "Noma'lum server xatoligi.";
         res.status(500).json({error: `Transkripsiya jarayonida xatolik: ${message}`});
       }
+    };
+
+    // Fast & bulletproof direct Blob URL mode (bypasses Vercel 4.5 MB limit -> up to 25 MB!)
+    const ct = (req.header('content-type') || '').toLowerCase();
+    if (ct.includes('application/json') && typeof req.body?.blobUrl === 'string') {
+      const blobUrl = req.body.blobUrl.trim();
+      void (async () => {
+        try {
+          const buf = await fetchTempBlobBuffer(blobUrl, MAX_UPLOAD_BYTES);
+          await processAudioBuffer(
+            buf,
+            typeof req.body?.fileName === 'string' ? req.body.fileName : 'audio.mp3',
+            typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'audio/mpeg',
+            typeof req.body?.language === 'string' ? req.body.language : 'auto',
+            typeof req.body?.prompt === 'string' ? req.body.prompt : '',
+            typeof req.body?.initData === 'string' ? req.body.initData : req.header('x-telegram-init-data') || ''
+          );
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Blob audioni olishda xatolik.';
+          if (!res.headersSent) res.status(400).json({error: msg});
+        } finally {
+          if (isAllowedTempBlobUrl(blobUrl)) {
+            await del(blobUrl).catch(() => {});
+          }
+        }
+      })();
+      return;
+    }
+
+    // Fast & bulletproof raw binary upload path (bypasses iOS FormData/IndexedDB & Unicode filename bugs!)
+    if (ct.includes('application/octet-stream')) {
+      rawAudioParser(req, res, (rawErr: unknown) => {
+        if (rawErr) {
+          res.status(413).json({
+            error: 'Fayl hajmi 25 MB dan oshmasligi kerak. Kichikroq audio yoki qisqaroq parcha yuklang.',
+          });
+          return;
+        }
+        const buf = Buffer.isBuffer(req.body) ? req.body : null;
+        processAudioBuffer(
+          buf,
+          req.header('x-file-name') || 'audio.mp3',
+          req.header('x-file-mime') || 'audio/mpeg',
+          req.header('x-audio-language') || 'auto',
+          req.header('x-audio-prompt') || '',
+          req.header('x-telegram-init-data') || ''
+        );
+      });
+      return;
+    }
+
+    upload.single('file')(req, res, (uploadErr: unknown) => {
+      if (uploadErr) {
+        if (uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE') {
+          res.status(413).json({
+            error: 'Fayl hajmi 25 MB dan oshmasligi kerak. Kichikroq audio yoki qisqaroq parcha yuklang.',
+          });
+          return;
+        }
+        const message = uploadErr instanceof Error ? uploadErr.message : 'Faylni yuklashda xatolik yuz berdi.';
+        res.status(400).json({error: message});
+        return;
+      }
+
+      const file = req.file;
+      processAudioBuffer(
+        file?.buffer || null,
+        file?.originalname || 'audio.mp3',
+        file?.mimetype || 'audio/mpeg',
+        typeof req.body?.language === 'string' ? req.body.language : 'auto',
+        typeof req.body?.prompt === 'string' ? req.body.prompt : '',
+        typeof req.body?.initData === 'string' ? req.body.initData : ''
+      );
     });
   });
 

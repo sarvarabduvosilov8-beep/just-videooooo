@@ -18,6 +18,7 @@ import type {
   TranscriptionResult,
   VisualSettings,
 } from './types';
+import {uploadTempBlobToVercel} from './utils/blobUpload';
 import {getOrCreateClientId} from './utils/clientId';
 import {createDemoProject, DEMO_MEDIA_URL} from './utils/demoData';
 import {
@@ -114,6 +115,7 @@ export default function App() {
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const bgObjectUrlRef = useRef<string | null>(null);
+  const liveAudioRef = useRef<{projectId: string; blob: Blob; name: string; mimeType: string} | null>(null);
   const syntheticClockRef = useRef<number>(0);
   const lastRafRef = useRef<number>(0);
 
@@ -342,12 +344,25 @@ export default function App() {
 
   const handleUploadFile = async (file: File) => {
     setTranscribeError(null);
+    if (!file || file.size === 0) {
+      setTranscribeError("Fayl bo'sh (0 bayt). Iltimos, boshqa audio yoki video fayl tanlang.");
+      return;
+    }
     if (file.size > 25 * 1024 * 1024) {
       setTranscribeError('Fayl hajmi 25 MB dan oshmasligi kerak. Kichikroq audio yuklang.');
       return;
     }
 
-    await saveAudioBlob(activeProject.id, file);
+    // Keep live File reference in RAM (avoids iOS Telegram WebView IndexedDB Blob 0-byte bug!)
+    liveAudioRef.current = {
+      projectId: activeProject.id,
+      blob: file,
+      name: file.name,
+      mimeType: file.type || 'audio/mpeg',
+    };
+
+    // Persist in IndexedDB in background (never blocks immediate transcription)
+    saveAudioBlob(activeProject.id, file).catch(() => {});
     const tempUrl = URL.createObjectURL(file);
 
     const probe = document.createElement('video');
@@ -436,34 +451,83 @@ export default function App() {
     try {
       let blob: Blob | null = null;
       let filename = activeProject.audioName || 'audio.mp3';
+      let mimeType = activeProject.audioMimeType || 'audio/mpeg';
 
       if (activeProject.audioSourceType === 'demo') {
         const res = await fetch(DEMO_MEDIA_URL);
+        if (!res.ok) throw new Error("Demo audio yuklanmadi.");
         blob = await res.blob();
-        filename = 'Trimmed-Wham-Last-Christmas-720p.mp4';
+        filename = 'demo_last_christmas.mp4';
+        mimeType = blob.type || 'video/mp4';
+      } else if (liveAudioRef.current && liveAudioRef.current.projectId === activeProject.id) {
+        blob = liveAudioRef.current.blob;
+        filename = liveAudioRef.current.name || filename;
+        mimeType = liveAudioRef.current.mimeType || mimeType;
       } else {
         blob = await loadAudioBlob(activeProject.id);
       }
 
-      if (!blob) {
-        throw new Error('Audio fayl brauzer xotirasidan topilmadi. Qaytadan yuklang.');
+      if (!blob || blob.size === 0) {
+        throw new Error('Audio fayl topilmadi yoki bo\'sh. Iltimos, faylni qaytadan yuklang.');
       }
 
-      setTranscribeStage('Groq Whisper tahlil qilmoqda...');
-      const formData = new FormData();
-      formData.append('file', blob, filename);
-      formData.append('language', activeProject.language);
-      if (tgState.initData) formData.append('initData', tgState.initData);
+      // Convert to raw ArrayBuffer in RAM to bypass iOS WKWebView FormData/IndexedDB Blob corruption
+      const rawBytes = await blob.arrayBuffer();
+      if (rawBytes.byteLength === 0) {
+        throw new Error("Fayl ma'lumotlarini o'qib bo'lmadi. Boshqa fayl tanlab ko'ring.");
+      }
 
+      // Pure ASCII sanitized filename for HTTP header compatibility (fixes '?' and en-dash '–' bugs)
+      const extMatch = filename.match(/\.(mp3|wav|m4a|mp4|mpeg|mpga|ogg|oga|flac|webm|mov)$/i);
+      const safeExt = extMatch ? extMatch[0].toLowerCase() : '.mp3';
+      const safeAsciiName =
+        (filename.replace(/\.[^/.]+$/, '').replace(/[^\w.-]/g, '_').replace(/_+/g, '_').slice(0, 60) ||
+          'audio_track') + safeExt;
+
+      // If file > 3.5 MB and Vercel Blob is connected, upload directly to Blob (bypasses Vercel 4.5 MB limit -> up to 25 MB!)
+      const DIRECT_BLOB_THRESHOLD = 3.5 * 1024 * 1024;
       const reqHeaders: Record<string, string> = {'x-client-id': getOrCreateClientId()};
       if (tgState.initData) reqHeaders['x-telegram-init-data'] = tgState.initData;
       if (adminToken) reqHeaders.Authorization = `Bearer ${adminToken}`;
 
-      const response = await fetch('/api/transcribe', {
-        method: 'POST',
-        headers: reqHeaders,
-        body: formData,
-      });
+      let response: Response;
+      if (serverStatus?.blobConfigured && rawBytes.byteLength > DIRECT_BLOB_THRESHOLD) {
+        setTranscribeStage('Katta fayl Vercel Blobga yuklanmoqda...');
+        const blobUrl = await uploadTempBlobToVercel(
+          new Blob([rawBytes], {type: mimeType || 'audio/mpeg'}),
+          safeAsciiName,
+          mimeType || 'audio/mpeg',
+          (pct) => setTranscribeStage(`Fayl yuklanmoqda... ${pct}%`)
+        );
+        setTranscribeStage('Groq Whisper tahlil qilmoqda...');
+        response = await fetch('/api/transcribe', {
+          method: 'POST',
+          headers: {
+            ...reqHeaders,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            blobUrl,
+            fileName: safeAsciiName,
+            mimeType: mimeType || 'audio/mpeg',
+            language: activeProject.language,
+            initData: tgState.initData,
+          }),
+        });
+      } else {
+        setTranscribeStage('Groq Whisper tahlil qilmoqda...');
+        response = await fetch('/api/transcribe', {
+          method: 'POST',
+          headers: {
+            ...reqHeaders,
+            'Content-Type': 'application/octet-stream',
+            'x-file-name': safeAsciiName,
+            'x-file-mime': mimeType || 'audio/mpeg',
+            'x-audio-language': activeProject.language,
+          },
+          body: rawBytes,
+        });
+      }
 
       const parsed = await readJsonSafe<
         TranscriptionResult & {

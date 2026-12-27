@@ -18,6 +18,7 @@ import type {
   QuotaSnapshot,
   ServerStatus,
 } from '../types';
+import {uploadTempBlobToVercel} from '../utils/blobUpload';
 import {createCameraState, getCanvasDimensions, renderKineticFrame} from '../utils/canvasRenderer';
 import {getOrCreateClientId} from '../utils/clientId';
 import {exportVideoWithWebCodecs, getRecommendedBitrate} from '../utils/fastVideoExporter';
@@ -662,20 +663,58 @@ export function ExportModal({
     );
     setIsSendingTg(true);
     try {
-      const form = new FormData();
-      form.append('video', targetBlob, targetName);
-      form.append('initData', telegramInitData);
-      form.append('countQuota', alreadyExportedBlob ? 'false' : 'true');
-      form.append(
-        'caption',
-        `🎬 ${project.name} · KodLyric Studio (${project.settings.aspectRatio} · ${resolution.toUpperCase()} · ${fps}fps)`
-      );
+      const rawVideoBytes = await targetBlob.arrayBuffer();
+      if (rawVideoBytes.byteLength === 0) {
+        throw new Error("Video fayl bo'sh (0 bayt). Qayta yarating.");
+      }
 
-      const res = await fetch('/api/telegram/send-video', {
-        method: 'POST',
-        headers: buildAuthHeaders(),
-        body: form,
-      });
+      const safeAsciiVideoName =
+        targetName.replace(/[^\w.-]/g, '_').replace(/_+/g, '_').slice(0, 80) || 'kodlyric_video.mp4';
+      const captionText = `🎬 ${project.name} · KodLyric Studio (${project.settings.aspectRatio} · ${resolution.toUpperCase()} · ${fps}fps)`;
+      const DIRECT_BLOB_THRESHOLD = 3.5 * 1024 * 1024;
+
+      let res: Response;
+      if (serverStatus?.blobConfigured && rawVideoBytes.byteLength > DIRECT_BLOB_THRESHOLD) {
+        setStatusMsg('Katta video Vercel Blobga yuklanmoqda...');
+        const blobUrl = await uploadTempBlobToVercel(
+          new Blob([rawVideoBytes], {type: targetBlob.type || 'video/mp4'}),
+          safeAsciiVideoName,
+          targetBlob.type || 'video/mp4',
+          (pct) => {
+            setProgress(pct);
+            setStatusMsg(`Video yuklanmoqda... ${pct}%`);
+          }
+        );
+        setStatusMsg('Telegram botga yuborilmoqda...');
+        res = await fetch('/api/telegram/send-video', {
+          method: 'POST',
+          headers: {
+            ...buildAuthHeaders(),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            blobUrl,
+            fileName: safeAsciiVideoName,
+            mimeType: targetBlob.type || 'video/mp4',
+            initData: telegramInitData,
+            countQuota: alreadyExportedBlob ? 'false' : 'true',
+            caption: captionText,
+          }),
+        });
+      } else {
+        res = await fetch('/api/telegram/send-video', {
+          method: 'POST',
+          headers: {
+            ...buildAuthHeaders(),
+            'Content-Type': 'application/octet-stream',
+            'x-file-name': safeAsciiVideoName,
+            'x-file-mime': targetBlob.type || 'video/mp4',
+            'x-count-quota': alreadyExportedBlob ? 'false' : 'true',
+            'x-video-caption': encodeURIComponent(captionText),
+          },
+          body: rawVideoBytes,
+        });
+      }
       const parsed = await readJsonSafe<{ok?: boolean; error?: string; quota?: QuotaSnapshot}>(res);
       if (parsed.data?.quota) onQuotaUpdated(parsed.data.quota);
       if (!parsed.ok || !parsed.data?.ok) {
