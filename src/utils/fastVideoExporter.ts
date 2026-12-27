@@ -149,12 +149,17 @@ async function pickSupportedAudioConfig(
  * (starting with tag 0x03), while mp4-muxer expects the raw AudioSpecificConfig.
  * Extract the DecoderSpecificInfo (tag 0x05) so the audio track is decodable.
  */
-function extractAacSpecificConfig(description: ArrayBuffer | ArrayBufferView | undefined): ArrayBuffer | null {
+function extractAacSpecificConfig(description: unknown): ArrayBuffer | null {
   if (!description) return null;
-  const bytes =
-    description instanceof ArrayBuffer
-      ? new Uint8Array(description)
-      : new Uint8Array(description.buffer, description.byteOffset, description.byteLength);
+  let bytes: Uint8Array;
+  if (description instanceof ArrayBuffer) {
+    bytes = new Uint8Array(description);
+  } else if (ArrayBuffer.isView(description)) {
+    const view = description as ArrayBufferView;
+    bytes = new Uint8Array(view.buffer as ArrayBuffer, view.byteOffset, view.byteLength);
+  } else {
+    return null;
+  }
   const raw = bytes.slice().buffer;
   if (bytes.length === 0) return raw;
   if (bytes[0] !== 0x03) return raw;
