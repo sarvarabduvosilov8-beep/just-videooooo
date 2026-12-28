@@ -479,14 +479,6 @@ export function renderKineticFrame(params: RenderFrameParams): void {
     if (activeIndex === -1) activeIndex = 0;
   }
 
-  // Determine outro fade progress
-  const lastEnd = lines.length > 0 ? lines[lines.length - 1].end : 0;
-  const outroStart = lastEnd + Math.max(1.2, Math.min(3.5, settings.outroDuration));
-  let outroAlpha = 0;
-  if (settings.outroEnabled && lines.length > 0 && time >= outroStart) {
-    outroAlpha = clamp((time - outroStart) / 0.85, 0, 1);
-  }
-
   // Base background fill or custom uploaded background photo / video
   const hasBgVideo = Boolean(bgVideo && bgVideo.readyState >= 2 && bgVideo.videoWidth > 0);
   if (hasBgVideo && bgVideo) {
@@ -569,28 +561,6 @@ export function renderKineticFrame(params: RenderFrameParams): void {
         ctx.fill();
       });
       ctx.globalAlpha = 1;
-
-      // Tab / Shell title
-      const tabFont = Math.round(13 * scale);
-      ctx.font = `500 ${tabFont}px "JetBrains Mono", monospace`;
-      ctx.textBaseline = 'middle';
-      if (settings.theme === 'terminal') {
-        ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.62)';
-        ctx.fillText(`zsh — ${fileName.replace(/\.[^/.]+$/, '')}`, frameX + frameW / 2, dotY);
-      } else {
-        // Active VS Code file tab
-        const tabX = frameX + 92 * scale;
-        const tabText = fileName || 'track.js';
-        const tabW = ctx.measureText(tabText).width + 34 * scale;
-        ctx.fillStyle = '#1B1B20';
-        ctx.fillRect(tabX, frameY + 4 * scale, tabW, chromeBarH - 4 * scale);
-        ctx.fillStyle = settings.accentColor;
-        ctx.fillRect(tabX, frameY + 4 * scale, tabW, Math.max(2, 2 * scale));
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#EFEFF2';
-        ctx.fillText(tabText, tabX + 17 * scale, dotY + 1 * scale);
-      }
 
       // Subtle divider under chrome bar
       ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
@@ -811,52 +781,7 @@ export function renderKineticFrame(params: RenderFrameParams): void {
         ctx.fill();
         ctx.restore();
       }
-
-      // Floating collaborative cursor badge ("me") like the reference video
-      if (settings.showCursorLabel && settings.cursorLabel.trim() && settings.theme !== 'terminal') {
-        const label = settings.cursorLabel.trim().slice(0, 14);
-        const badgeFont = Math.max(11, Math.round(fontSize * 0.34));
-        ctx.save();
-        ctx.font = `600 ${badgeFont}px "JetBrains Mono", monospace`;
-        const textW = ctx.measureText(label).width;
-        const padX = Math.max(6, Math.round(badgeFont * 0.48));
-        const badgeW = textW + padX * 2;
-        const badgeH = Math.round(badgeFont * 1.48);
-        const badgeX = cx + cursorW / 2 - badgeW / 2;
-        const badgeY = cy - badgeH + Math.round(2 * scale);
-
-        ctx.shadowColor = settings.accentColor;
-        ctx.shadowBlur = Math.round(12 * settings.glowIntensity * scale);
-        ctx.fillStyle = settings.accentColor;
-        drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, Math.max(3, 5 * scale));
-        ctx.fill();
-
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#120C0E';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, badgeX + badgeW / 2, badgeY + badgeH / 2 + 0.5 * scale);
-        ctx.restore();
-      }
     }
-  }
-
-  // Subtle top file header inside JS-code mode (matching reference video's dim filename bar)
-  if (settings.theme === 'js-code' && settings.showHeaderBar) {
-    const headerH = Math.round(height * 0.085);
-    const hg = ctx.createLinearGradient(0, 0, 0, headerH);
-    hg.addColorStop(0, 'rgba(18, 16, 17, 0.96)');
-    hg.addColorStop(0.75, 'rgba(18, 16, 17, 0.65)');
-    hg.addColorStop(1, 'rgba(18, 16, 17, 0)');
-    ctx.fillStyle = hg;
-    ctx.fillRect(0, 0, width, headerH);
-
-    const hFont = Math.max(14, Math.round(minDim * 0.031));
-    ctx.font = `400 ${hFont}px "JetBrains Mono", monospace`;
-    ctx.fillStyle = 'rgba(242, 242, 245, 0.56)';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(fileName || 'lyric_track.js', Math.round(width * 0.065), Math.round(headerH * 0.52));
   }
 
   ctx.restore(); // end content clip
@@ -887,10 +812,5 @@ export function renderKineticFrame(params: RenderFrameParams): void {
       ctx.fillRect(0, y, width, 1);
     }
     ctx.restore();
-  }
-
-  // Cross-fade into Outro card at the end of the track
-  if (outroAlpha > 0) {
-    drawOutroCard(ctx, width, height, outroAlpha, time, settings);
   }
 }

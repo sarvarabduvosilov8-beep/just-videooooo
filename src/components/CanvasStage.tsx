@@ -23,6 +23,7 @@ const THEME_LABELS: Record<string, string> = {
   editor: 'Editor',
   'neon-terminal': 'Neon Terminal',
   'real-code': 'Real Code',
+  'cosmic-3d': '3D Motion',
 };
 
 export function CanvasStage({

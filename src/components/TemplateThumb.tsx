@@ -23,20 +23,23 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
     if (!ctx) return;
 
     const rawLine =
-      theme === 'kod-sher'
-        ? mode === 'fast'
-          ? 'why would i do it'
-          : 'friends since forever.'
-        : theme === 'editor'
-          ? 'how.canWe.goBack(toBeingFriends);'
-          : 'while (i.holdOn) { ... }';
+      theme === 'cosmic-3d'
+        ? 'see clearly'
+        : theme === 'kod-sher'
+          ? mode === 'fast'
+            ? 'why would i do it'
+            : 'friends since forever.'
+          : theme === 'editor'
+            ? 'how.canWe.goBack(toBeingFriends);'
+            : 'while (i.holdOn) { ... }';
 
-    const lineKind = theme === 'kod-sher' && mode !== 'fast' ? 'comment' : 'code';
+    const lineKind =
+      theme === 'cosmic-3d' ? 'plain' : theme === 'kod-sher' && mode !== 'fast' ? 'comment' : 'code';
     const words = rawLine.split(' ').map((w) => w.replace(/[^\p{L}\p{N}]+/gu, '') || w);
     const lines = [
       {
         id: makeId('thumb'),
-        kind: lineKind as 'comment' | 'code',
+        kind: lineKind as 'comment' | 'code' | 'plain',
         start: 0.2,
         end: 3.4,
         rawText: rawLine,
@@ -67,7 +70,8 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
     };
 
     const duration = mode === 'fast' ? 33 : 45;
-    const time = theme === 'kod-sher' ? (mode === 'fast' ? 1.6 : 1.8) : 1.7;
+    const time =
+      theme === 'cosmic-3d' ? 0.68 : theme === 'kod-sher' ? (mode === 'fast' ? 1.6 : 1.8) : 1.7;
 
     try {
       renderKineticFrame({

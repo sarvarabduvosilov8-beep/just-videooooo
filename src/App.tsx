@@ -55,6 +55,7 @@ import {initTelegramMiniApp, triggerHaptic} from './utils/telegram';
 
 const TEMPLATES: Array<{id: ThemeMode; name: string; desc: string}> = [
   {id: 'kod-sher', name: "Kod-She'r", desc: 'Qora fon · ulkan kod satrlar · glitch'},
+  {id: 'cosmic-3d', name: '3D Motion', desc: "Kosmik 3D kinetik so'zlar · har kadrda yangi joy"},
   {id: 'real-code', name: 'Real Code', desc: 'VS Code uslubida haqiqiy kod: () ; . {} //'},
   {id: 'editor', name: 'Editor', desc: '3D suzuvchi kod muharriri oynasi'},
   {id: 'neon-terminal', name: 'Neon Terminal', desc: 'CRT terminal · yashil kod buyruqlari'},
@@ -743,6 +744,7 @@ export default function App() {
       if (proj.audioSourceType === 'none') {
         if (preset.theme === 'kod-sher') proj.duration = preset.templateMode === 'fast' ? 33 : 45;
         else if (preset.theme === 'real-code') proj.duration = 15;
+        else if (preset.theme === 'cosmic-3d') proj.duration = 30;
       }
       if (preset.hasLogo) {
         const blob = await loadAudioBlob('preset_logo');
@@ -795,7 +797,9 @@ export default function App() {
             : 45
           : theme === 'real-code'
             ? 15
-            : prev.duration
+            : theme === 'cosmic-3d'
+              ? 30
+              : prev.duration
         : prev.duration;
       const nextSettings = {...prev.settings, theme};
       const usingAppDefaults =

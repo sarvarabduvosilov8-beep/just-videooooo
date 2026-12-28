@@ -20,6 +20,7 @@ const TEMPLATE_LABELS: Record<string, string> = {
   'real-code': 'Real Code',
   editor: 'Editor',
   'neon-terminal': 'Neon Terminal',
+  'cosmic-3d': '3D Motion',
   'js-code': 'JS kod',
   'visual-code': 'Visual Code',
   terminal: 'Terminal',

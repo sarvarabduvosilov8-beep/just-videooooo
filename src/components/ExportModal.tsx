@@ -431,12 +431,17 @@ export function ExportModal({
       const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
       if (tracks.length === 0) throw new Error("Video oqimi yaratib bo'lmadi.");
 
-      // Background video: play muted/looped in real time while recording
+      // Background video: play muted/looped from the start in real time while recording
       if (bgVideoElement) {
         try {
           bgVideoElement.muted = true;
           bgVideoElement.playsInline = true;
           bgVideoElement.loop = true;
+          try {
+            bgVideoElement.currentTime = 0;
+          } catch {
+            // ignore
+          }
           await bgVideoElement.play().catch(() => {});
         } catch {
           // ignore

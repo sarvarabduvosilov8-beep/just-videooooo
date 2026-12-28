@@ -5,7 +5,8 @@ export type ThemeMode =
   | 'kod-sher'
   | 'editor'
   | 'neon-terminal'
-  | 'real-code';
+  | 'real-code'
+  | 'cosmic-3d';
 
 export type TemplateMode = 'slow' | 'fast';
 

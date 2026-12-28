@@ -139,21 +139,6 @@ function getLineText(line: LyricLine): string {
   return base;
 }
 
-/** Before the first line's audio time, type its text as a teaser so the video never starts empty. */
-function isPreRoll(lines: LyricLine[], t: number): boolean {
-  return lines.length > 0 && t < lines[0].start - 0.12;
-}
-
-function applyPreRollTimings(cells: TimedCell[], t: number, lineStart: number): TimedCell[] {
-  const span = Math.max(0.2, Math.min(2.4, lineStart - 0.25));
-  const n = Math.max(1, cells.length);
-  for (let i = 0; i < cells.length; i += 1) {
-    cells[i].appearAt = 0.15 + (i / n) * span;
-    cells[i].tokenIndex = -1;
-  }
-  return cells;
-}
-
 function classifyWord(word: string): WordColor {
   const lower = word.toLowerCase().replace(/[^a-zа-яё0-9'`]/gi, '');
   if (!lower) return 'muted';
@@ -354,8 +339,8 @@ function colorToCss(color: WordColor, accent: Rgb, sec: Rgb): string {
 }
 
 /**
- * Draws a timed code block (typewriter via per-word timings).
- * The word currently being sung is highlighted in the accent colour with strong glow.
+ * Draws a timed lyric block: words appear exactly at their sung time (word-by-word pop-in)
+ * and the word currently being sung is highlighted in the accent colour with strong glow.
  */
 function drawTimedBlock(
   ctx: CanvasRenderingContext2D,
@@ -374,18 +359,33 @@ function drawTimedBlock(
     showCursor?: boolean;
     cursorTag?: string;
     lineNumbers?: {value: number; leftX: number; color: string};
+    /** Optional fixed origin (left edge / first baseline) instead of centering the block */
+    originLeft?: number;
+    originTop?: number;
+    /** 1 = word pop-in animation on, 0 = static */
+    anim?: number;
   }
 ): {rows: TextRow[]; charW: number; totalRows: number; lineH: number; leftX: number; topY: number; visibleCount: number} {
   const {cells, time, activeToken, fontSize, maxWidth, accent, secondary, glow} = opts;
   const alpha = opts.alpha ?? 1;
+  const anim = opts.anim ?? 1;
 
   // Stable layout from the full line so wrapped rows never jump while typing
   const {rows, charW} = layoutCells(ctx, cells, fontSize, maxWidth);
   const lineH = Math.round(fontSize * 1.42);
   const totalRows = Math.max(1, rows.length);
   const maxCols = Math.max(1, ...rows.map((r) => r.cells.length));
-  const leftX = opts.centerX - (maxCols * charW) / 2;
-  const topY = opts.centerY - (totalRows * lineH) / 2 + fontSize;
+  const leftX = opts.originLeft !== undefined ? opts.originLeft : opts.centerX - (maxCols * charW) / 2;
+  const topY = opts.originTop !== undefined ? opts.originTop : opts.centerY - (totalRows * lineH) / 2 + fontSize;
+
+  // First appearance time for every word token (drives the pop-in animation)
+  const tokenStart: number[] = [];
+  for (let i = 0; i < cells.length; i += 1) {
+    const c = cells[i];
+    if (c.tokenIndex < 0) continue;
+    const prev = tokenStart[c.tokenIndex];
+    tokenStart[c.tokenIndex] = prev === undefined ? c.appearAt : Math.min(prev, c.appearAt);
+  }
 
   let visibleCount = 0;
   for (let i = 0; i < cells.length; i += 1) {
@@ -401,58 +401,91 @@ function drawTimedBlock(
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 
-  let remaining = visibleCount;
   let cursorX = leftX;
   let cursorY = topY;
+  let cellsBefore = 0;
 
   for (let r = 0; r < rows.length; r += 1) {
-    if (remaining <= 0) break;
     const row = rows[r];
     const y = topY + r * lineH;
-    const take = Math.min(row.cells.length, remaining);
-    remaining -= take;
     let col = 0;
-    while (col < take) {
+    while (col < row.cells.length) {
       const cell = row.cells[col];
-      const isActive =
-        activeToken >= 0 && cell.tokenIndex === activeToken && cell.color !== 'muted' && cell.color !== 'punct';
-      const x = leftX + col * charW;
-      if (isActive) {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = accentCss;
-        ctx.shadowColor = accentCss;
-        ctx.shadowBlur = glow * 2.2;
-        ctx.fillText(cell.ch, x, y);
-        ctx.restore();
+      if (cell.appearAt > time) {
         col += 1;
         continue;
       }
-      const css = colorToCss(cell.color, accent, secondary);
-      let text = cell.ch;
-      let j = col + 1;
-      while (j < take) {
-        const nx = row.cells[j];
-        const nxActive =
-          activeToken >= 0 && nx.tokenIndex === activeToken && nx.color !== 'muted' && nx.color !== 'punct';
-        if (nxActive) break;
-        if (colorToCss(nx.color, accent, secondary) !== css) break;
-        text += nx.ch;
-        j += 1;
+      const ti = cell.tokenIndex;
+      // Group contiguous visible cells of the same word token so the pop moves them together
+      let endCol = col + 1;
+      if (ti >= 0) {
+        while (
+          endCol < row.cells.length &&
+          row.cells[endCol].tokenIndex === ti &&
+          row.cells[endCol].appearAt <= time
+        ) {
+          endCol += 1;
+        }
       }
+      let popScale = 1;
+      let popAlpha = 1;
+      let popDy = 0;
+      if (anim > 0 && ti >= 0) {
+        const t0 = tokenStart[ti];
+        const age = Number.isFinite(t0) ? time - t0 : 1;
+        const e = easeOutCubic(clamp(age / 0.16, 0, 1));
+        popScale = 1 + 0.24 * (1 - e) + (ti === activeToken ? 0.045 : 0);
+        popAlpha = 0.3 + 0.7 * clamp(age / 0.1, 0, 1);
+        popDy = (1 - e) * fontSize * 0.16;
+      }
+      const chunkCenterX = leftX + (col + (endCol - col) / 2) * charW;
+      const chunkCenterY = y - fontSize * 0.34 + popDy;
       ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = css;
-      if (css === accentCss || css === secondaryCss) {
-        ctx.shadowColor = css;
-        ctx.shadowBlur = glow * 0.8;
+      if (popScale !== 1 || popDy !== 0) {
+        ctx.translate(chunkCenterX, chunkCenterY);
+        ctx.scale(popScale, popScale);
+        ctx.translate(-chunkCenterX, -chunkCenterY);
       }
-      ctx.fillText(text, x, y);
+      let c = col;
+      while (c < endCol) {
+        const cur = row.cells[c];
+        const isActive =
+          activeToken >= 0 && cur.tokenIndex === activeToken && cur.color !== 'muted' && cur.color !== 'punct';
+        const css = isActive ? accentCss : colorToCss(cur.color, accent, secondary);
+        let run = cur.ch;
+        let j = c + 1;
+        while (j < endCol) {
+          const nx = row.cells[j];
+          const nxActive =
+            activeToken >= 0 && nx.tokenIndex === activeToken && nx.color !== 'muted' && nx.color !== 'punct';
+          const nxCss = nxActive ? accentCss : colorToCss(nx.color, accent, secondary);
+          if (nxCss !== css || nxActive !== isActive) break;
+          run += nx.ch;
+          j += 1;
+        }
+        ctx.save();
+        ctx.globalAlpha = alpha * popAlpha;
+        ctx.fillStyle = css;
+        if (isActive) {
+          ctx.shadowColor = accentCss;
+          ctx.shadowBlur = glow * 2.2;
+        } else if (css === accentCss || css === secondaryCss) {
+          ctx.shadowColor = css;
+          ctx.shadowBlur = glow * 0.8;
+        }
+        ctx.fillText(run, leftX + c * charW, y);
+        ctx.restore();
+        c = j;
+      }
       ctx.restore();
-      col = j;
+      col = endCol;
     }
-    cursorX = leftX + take * charW;
-    cursorY = y;
+    const rowVisible = clamp(visibleCount - cellsBefore, 0, row.cells.length);
+    if (rowVisible > 0) {
+      cursorX = leftX + rowVisible * charW;
+      cursorY = y;
+    }
+    cellsBefore += row.cells.length;
   }
   if (visibleCount === 0) {
     cursorX = leftX;
@@ -815,10 +848,43 @@ function applyCamera(ctx: CanvasRenderingContext2D, w: number, h: number, t: num
 function findActiveLine(lines: LyricLine[], t: number): number {
   let idx = -1;
   for (let i = 0; i < lines.length; i += 1) {
-    if (t >= lines[i].start - 0.12) idx = i;
+    const start = Number.isFinite(lines[i].start) ? lines[i].start : 0;
+    if (t >= start - 0.03) idx = i;
     else break;
   }
-  return idx;
+  if (idx < 0) return -1;
+  const line = lines[idx];
+  const start = Number.isFinite(line.start) ? line.start : 0;
+  const nextStart = idx + 1 < lines.length ? lines[idx + 1].start : Number.POSITIVE_INFINITY;
+  let end = Number.isFinite(line.end) && line.end > start ? line.end : Math.min(nextStart, start + 4);
+  if (!Number.isFinite(end) || end <= start) end = start + 2;
+  // Hide the line shortly after it ends so nothing lingers over instrumental gaps
+  return t <= end + 0.45 ? idx : -1;
+}
+
+/** Shrinks the font size only when the longest word would not fit the given width. */
+function fitFontSize(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  baseSize: number,
+  maxWidth: number,
+  fontFor: (size: number) => string,
+  minSize = 10
+): number {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return baseSize;
+  let longest = words[0];
+  for (const w of words) if (w.length > longest.length) longest = w;
+  ctx.save();
+  ctx.font = fontFor(Math.round(baseSize));
+  const w = ctx.measureText(longest).width;
+  ctx.restore();
+  if (w <= maxWidth || w <= 0) return baseSize;
+  return Math.max(minSize, Math.floor((baseSize * maxWidth) / w));
+}
+
+function monoFont(size: number): string {
+  return `700 ${Math.round(size)}px ${MONO_FONT}`;
 }
 
 function drawWavyUnderline(
@@ -883,10 +949,11 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
   applyCamera(ctx, w, h, t, 1);
 
   const activeIdx = findActiveLine(lines, t);
-  const preRoll = activeIdx < 0 && isPreRoll(lines, t);
-  const activeLine = activeIdx >= 0 ? lines[activeIdx] : preRoll ? lines[0] : null;
-  const fontSize = Math.min(w * 0.084, minDim * 0.11) * fontScale;
+  const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
+  const baseFontSize = Math.min(w * 0.084, minDim * 0.11) * fontScale;
   const maxWidth = w * 0.84;
+  const activeText = activeLine ? getLineText(activeLine) : '';
+  const fontSize = fitFontSize(ctx, activeText, baseFontSize, maxWidth, monoFont, 14);
 
   // Previous lines scrolling up (dim, blurred)
   for (let k = 3; k >= 1; k -= 1) {
@@ -911,17 +978,22 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
       accent,
       secondary,
       glow: 0,
+      anim: 0,
     });
     ctx.restore();
   }
 
-  // Active line
+  // Active line — appears only when it is actually sung, word by word
   if (activeLine) {
-    const text = getLineText(activeLine);
-    const cells = preRoll
-      ? applyPreRollTimings(buildCells(text), t, activeLine.start)
-      : applyTimings(buildCells(text), activeLine, text);
-    const activeToken = preRoll ? -1 : findActiveTokenIndex(activeLine, t);
+    const cells = applyTimings(buildCells(activeText), activeLine, activeText);
+    const activeToken = findActiveTokenIndex(activeLine, t);
+    const lineAge = Math.max(0, t - activeLine.start);
+    const enter = easeOutCubic(clamp(lineAge / 0.35, 0, 1));
+    const enterScale = 0.955 + 0.045 * enter;
+    ctx.save();
+    ctx.translate(w / 2, h * 0.45);
+    ctx.scale(enterScale, enterScale);
+    ctx.translate(-w / 2, -h * 0.45);
     drawTimedBlock(ctx, {
       cells,
       time: t,
@@ -935,10 +1007,11 @@ function renderKodSherSlow(p: CodeTemplateFrameParams): void {
       glow,
       showCursor: true,
       lineNumbers: settings.showLineNumbers
-        ? {value: (activeIdx >= 0 ? activeIdx : 0) + 1, leftX: w * 0.075, color: '#8a8a96'}
+        ? {value: activeIdx + 1, leftX: w * 0.075, color: '#8a8a96'}
         : undefined,
     });
-  } else if (t < 1.8) {
+    ctx.restore();
+  } else if (lines.length === 0 && t < 1.8) {
     ctx.save();
     ctx.globalAlpha = Math.floor(t * 2.2) % 2 === 0 ? 0.9 : 0.15;
     ctx.fillStyle = rgba(accent, 1);
@@ -1130,20 +1203,21 @@ function drawTunnelScene(
   }
   ctx.restore();
 
-  // current lyric line in the centre — always readable
+  // current lyric line in the centre — only while it is actually being sung
   const activeIdx = findActiveLine(lines, time);
-  const line = activeIdx >= 0 ? lines[activeIdx] : lines[0];
+  const line = activeIdx >= 0 ? lines[activeIdx] : null;
   if (line) {
     const text = getLineText(line);
     const cells = applyTimings(buildCells(text), line, text);
-    const fs = Math.min(w * 0.085, h * 0.07) * clamp((settings.fontSize || 44) / 44, 0.8, 1.3);
+    const baseFs = Math.min(w * 0.085, h * 0.07) * clamp((settings.fontSize || 44) / 44, 0.8, 1.3);
+    const fs = fitFontSize(ctx, text, baseFs, w * 0.82, monoFont, 12);
     ctx.save();
     ctx.fillStyle = 'rgba(2,2,3,0.55)';
     ctx.fillRect(w * 0.04, cy - h * 0.16, w * 0.92, h * 0.32);
     ctx.restore();
     drawTimedBlock(ctx, {
       cells,
-      time: Math.max(time, line.start),
+      time,
       activeToken: findActiveTokenIndex(line, time),
       centerX: cx,
       centerY: cy,
@@ -1196,9 +1270,7 @@ function renderKodSherFast(p: CodeTemplateFrameParams): void {
   drawVignette(ctx, w, h, 0.68);
 
   const activeIdx = findActiveLine(lines, t);
-  const preRoll = activeIdx < 0 && isPreRoll(lines, t);
-  const lineIdx = activeIdx >= 0 ? activeIdx : preRoll ? 0 : -1;
-  const line = lineIdx >= 0 ? lines[lineIdx] : null;
+  const line = activeIdx >= 0 ? lines[activeIdx] : null;
 
   if (t >= hookEnd && t < mainEnd) {
     // login window behind the lyrics, kept aside so words stay fully readable
@@ -1213,13 +1285,12 @@ function renderKodSherFast(p: CodeTemplateFrameParams): void {
   }
 
   const baseFs = Math.min(w * 0.082, minDim * 0.105) * fontScale;
+  const text = line ? getLineText(line) : '';
+  const lineFs = fitFontSize(ctx, text, baseFs, w * 0.86, monoFont, 12);
 
   if (line) {
-    const text = getLineText(line);
-    const cells = preRoll
-      ? applyPreRollTimings(buildCells(text), t, line.start)
-      : applyTimings(buildCells(text), line, text);
-    const activeToken = preRoll ? -1 : findActiveTokenIndex(line, t);
+    const cells = applyTimings(buildCells(text), line, text);
+    const activeToken = findActiveTokenIndex(line, t);
 
     // kinetic beat pulse during the fast section
     let pulse = 0;
@@ -1227,27 +1298,41 @@ function renderKodSherFast(p: CodeTemplateFrameParams): void {
       const beat = 0.92;
       pulse = 1 - ((t - hookEnd) % beat) / beat;
     }
+    // punch on every new sung word
+    let wordPunch = 0;
+    if (activeToken >= 0 && line.tokens[activeToken]) {
+      wordPunch = 1 - clamp((t - line.tokens[activeToken].start) / 0.24, 0, 1);
+    }
 
     ctx.save();
     applyCamera(ctx, w, h, t, t >= hookEnd && t < mainEnd ? 1.2 : 0.8);
     ctx.translate(w / 2, h * 0.45);
-    ctx.rotate(Math.sin(t * 2.1) * 0.018 * pulse);
-    ctx.scale(1 + 0.06 * pulse, 1 + 0.06 * pulse);
+    ctx.rotate(
+      Math.sin(t * 2.1) * 0.018 * pulse +
+        (activeToken % 2 === 0 ? -1 : 1) * 0.014 * wordPunch
+    );
+    const punchScale = 1 + 0.06 * pulse + 0.1 * wordPunch;
+    ctx.scale(punchScale, punchScale);
     ctx.translate(-w / 2, -h * 0.45);
-    // readability plate behind lyrics
-    ctx.fillStyle = 'rgba(3,3,4,0.42)';
-    ctx.fillRect(w * 0.02, h * 0.29, w * 0.96, h * 0.32);
+    // soft readability plate behind lyrics
+    const plate = ctx.createLinearGradient(0, h * 0.24, 0, h * 0.66);
+    plate.addColorStop(0, 'rgba(3,3,4,0)');
+    plate.addColorStop(0.2, 'rgba(3,3,4,0.48)');
+    plate.addColorStop(0.8, 'rgba(3,3,4,0.48)');
+    plate.addColorStop(1, 'rgba(3,3,4,0)');
+    ctx.fillStyle = plate;
+    ctx.fillRect(0, h * 0.24, w, h * 0.42);
     drawTimedBlock(ctx, {
       cells,
       time: t,
       activeToken,
       centerX: w / 2,
       centerY: h * 0.45,
-      fontSize: baseFs,
+      fontSize: lineFs,
       maxWidth: w * 0.86,
       accent,
       secondary,
-      glow: glow * (1 + 0.5 * pulse),
+      glow: glow * (1 + 0.5 * pulse + 0.6 * wordPunch),
       showCursor: true,
     });
     ctx.restore();
@@ -1255,7 +1340,7 @@ function renderKodSherFast(p: CodeTemplateFrameParams): void {
     if (t >= hookEnd && t < mainEnd && glitchActive(t, lerp(2.4, 0.9, glitchI), 0.5)) {
       drawGlitchBand(ctx, w, h, t, accent, secondary, 0.85);
     }
-  } else {
+  } else if (lines.length === 0) {
     // no lyrics yet: blinking cursor
     ctx.save();
     ctx.globalAlpha = Math.floor(t * 2.2) % 2 === 0 ? 0.9 : 0.15;
@@ -1345,11 +1430,11 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
   const gutterW = winW * 0.075;
   const padTop = barH * 1.55;
   const contentX = -winW / 2 + gutterW + winW * 0.025;
-  const fontSize = Math.min(winW * 0.045, winH * 0.09) * fontScale;
-  const lineH = fontSize * 1.62;
-  const trueActiveIdx = findActiveLine(lines, t);
-  const preRoll = trueActiveIdx < 0 && isPreRoll(lines, t);
-  const activeIdx = trueActiveIdx >= 0 ? trueActiveIdx : preRoll ? 0 : -1;
+  const contentW = winW - gutterW - winW * 0.07;
+  const baseFontSize = Math.min(winW * 0.045, winH * 0.09) * fontScale;
+  const activeIdx = findActiveLine(lines, t);
+  const activeText = activeIdx >= 0 ? getLineText(lines[activeIdx]) : '';
+  const fontSize = fitFontSize(ctx, activeText, baseFontSize, contentW, monoFont, 9);
   const visibleAbove = 3;
   const floorIdx = Math.max(0, activeIdx - visibleAbove);
 
@@ -1374,59 +1459,35 @@ function renderEditorTemplate(p: CodeTemplateFrameParams): void {
   for (let i = floorIdx; i <= activeIdx && i < lines.length; i += 1) {
     const line = lines[i];
     const text = getLineText(line);
+    if (!text) continue;
     const isActive = i === activeIdx;
-    const preRollLine = preRoll && i === 0;
-    const cells = preRollLine
-      ? applyPreRollTimings(buildCells(text), t, line.start)
-      : applyTimings(buildCells(text), line, text);
-    const lineClock = isActive ? (preRollLine ? t : Math.max(t, line.start)) : 999999;
-    const visible = cells.filter((c) => c.appearAt <= lineClock);
-    const {rows, charW} = layoutCells(ctx, visible, fontSize, winW - gutterW - winW * 0.07);
+    const cells = applyTimings(buildCells(text), line, text);
     const rowAlpha = isActive ? 1 : clamp(0.45 - (activeIdx - i) * 0.1, 0.14, 0.48);
+    ctx.save();
     ctx.font = `500 ${Math.round(fontSize * 0.72)}px ${MONO_FONT}`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = isActive ? rgba(accent, 0.75) : 'rgba(255,255,255,0.22)';
     ctx.fillText(String(i + 1), -winW / 2 + gutterW, rowY);
-    const activeToken = isActive && !preRollLine ? findActiveTokenIndex(line, t) : -1;
-    for (let r = 0; r < rows.length; r += 1) {
-      let x = contentX;
-      for (const cell of rows[r].cells) {
-        const isAct = activeToken >= 0 && cell.tokenIndex === activeToken && cell.color !== 'muted' && cell.color !== 'punct';
-        ctx.save();
-        ctx.globalAlpha = rowAlpha;
-        ctx.font = `700 ${fontSize}px ${MONO_FONT}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-        if (isAct) {
-          ctx.fillStyle = rgba(accent, 1);
-          ctx.shadowColor = rgba(accent, 0.95);
-          ctx.shadowBlur = glow * 1.6;
-          ctx.fillText(cell.ch, x, rowY + r * lineH);
-        } else {
-          ctx.fillStyle = colorToCss(cell.color, accent, secondary);
-          if (cell.color === 'accent' || cell.color === 'secondary') {
-            ctx.shadowColor = ctx.fillStyle;
-            ctx.shadowBlur = isActive ? glow * 0.8 : 0;
-          }
-          ctx.fillText(cell.ch, x, rowY + r * lineH);
-        }
-        ctx.restore();
-        x += charW;
-      }
-      if (isActive && r === rows.length - 1) {
-        const typing = visible.length < cells.length;
-        if (typing || Math.floor(t * 2) % 2 === 0) {
-          ctx.save();
-          ctx.fillStyle = rgba(accent, 0.95);
-          ctx.shadowColor = rgba(accent, 0.9);
-          ctx.shadowBlur = glow * 0.5;
-          ctx.fillRect(x + 1, rowY + r * lineH - fontSize * 0.86, Math.max(2.5, charW * 0.55), fontSize * 0.98);
-          ctx.restore();
-        }
-      }
-    }
-    rowY += rows.length * lineH;
+    ctx.restore();
+    const box = drawTimedBlock(ctx, {
+      cells,
+      time: isActive ? t : 999999,
+      activeToken: isActive ? findActiveTokenIndex(line, t) : -1,
+      centerX: 0,
+      centerY: 0,
+      originLeft: contentX,
+      originTop: rowY,
+      fontSize,
+      maxWidth: contentW,
+      accent,
+      secondary,
+      glow,
+      alpha: rowAlpha,
+      showCursor: isActive,
+      anim: isActive ? 1 : 0,
+    });
+    rowY += box.totalRows * box.lineH;
     if (rowY > winH / 2 - barH) break;
   }
   ctx.restore();
@@ -1484,31 +1545,29 @@ function renderNeonTerminal(p: CodeTemplateFrameParams): void {
   void hasMedia;
   drawVignette(ctx, w, h, 0.8);
 
-  const fontSize = Math.min(w * 0.062, minDim * 0.085) * fontScale;
-  const lineH = fontSize * 1.62;
+  const baseFontSize = Math.min(w * 0.062, minDim * 0.085) * fontScale;
   const leftX = w * 0.085;
   const topY = h * 0.2;
-  const trueNeonIdx = findActiveLine(lines, t);
-  const preRoll = trueNeonIdx < 0 && isPreRoll(lines, t);
-  const activeIdx = trueNeonIdx >= 0 ? trueNeonIdx : preRoll ? 0 : -1;
+  const activeIdx = findActiveLine(lines, t);
+  const activeText = activeIdx >= 0 ? getLineText(lines[activeIdx]) : '';
+  const maxW = w - (leftX + baseFontSize * 1.05) - w * 0.07;
+  const fontSize = fitFontSize(ctx, activeText, baseFontSize, maxW, monoFont, 9);
+  const lineH = fontSize * 1.62;
 
   ctx.save();
   applyCamera(ctx, w, h, t, 0.55);
 
   const visibleCount = 4;
   const startIdx = Math.max(0, activeIdx - (visibleCount - 1));
+  const prefixX = leftX + fontSize * 1.05;
+  let rowY = topY + fontSize;
 
   for (let i = startIdx; i <= activeIdx && i < lines.length; i += 1) {
     const line = lines[i];
-    const row = i - startIdx;
-    const y = topY + row * lineH + fontSize;
     const isActive = i === activeIdx;
     const text = getLineText(line);
-    const preRollLine = preRoll && i === 0;
-    const cells = preRollLine
-      ? applyPreRollTimings(buildCells(text), t, line.start)
-      : applyTimings(buildCells(text), line, text);
-    const activeToken = isActive && !preRollLine ? findActiveTokenIndex(line, t) : -1;
+    if (!text) continue;
+    const cells = applyTimings(buildCells(text), line, text);
     const alpha = isActive ? 1 : clamp(0.3 - (activeIdx - i) * 0.06, 0.08, 0.3);
 
     ctx.save();
@@ -1521,54 +1580,28 @@ function renderNeonTerminal(p: CodeTemplateFrameParams): void {
       ctx.shadowColor = rgba(green, 0.8);
       ctx.shadowBlur = glow * 0.45;
     }
-    ctx.fillText(line.kind === 'comment' ? '#' : '$', leftX, y);
+    ctx.fillText(line.kind === 'comment' ? '#' : '$', leftX, rowY);
     ctx.restore();
 
-    const prefixX = leftX + fontSize * 1.05;
-    const maxW = w - prefixX - w * 0.07;
-    const timeForLine = isActive ? (preRoll && i === 0 ? t : Math.max(t, line.start)) : 999999;
-    const visible = cells.filter((c) => c.appearAt <= timeForLine);
-    const {rows, charW} = layoutCells(ctx, visible, fontSize, maxW);
-    let cursorX = prefixX;
-    let cursorY = y;
-    for (let r = 0; r < rows.length; r += 1) {
-      let x = prefixX;
-      for (const cell of rows[r].cells) {
-        const isAct = activeToken >= 0 && cell.tokenIndex === activeToken && cell.color !== 'muted' && cell.color !== 'punct';
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.font = `700 ${fontSize}px ${MONO_FONT}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-        if (isAct) {
-          ctx.fillStyle = rgba(accent, 1);
-          ctx.shadowColor = rgba(accent, 0.95);
-          ctx.shadowBlur = glow * 1.5;
-        } else {
-          ctx.fillStyle = colorToCss(cell.color, accent, secondary);
-          if (cell.color === 'accent' || cell.color === 'secondary') {
-            ctx.shadowColor = ctx.fillStyle;
-            ctx.shadowBlur = isActive ? glow * 0.7 : 0;
-          }
-        }
-        ctx.fillText(cell.ch, x, y + r * lineH);
-        ctx.restore();
-        x += charW;
-        cursorX = x;
-        cursorY = y + r * lineH;
-      }
-    }
-    if (isActive) {
-      const typing = visible.length < cells.length;
-      if (typing || Math.floor(t * 2) % 2 === 0) {
-        ctx.save();
-        ctx.fillStyle = rgba(green, 0.95);
-        ctx.shadowColor = rgba(green, 0.9);
-        ctx.shadowBlur = glow * 0.5;
-        ctx.fillRect(cursorX + 1, cursorY - fontSize * 0.85, Math.max(3, charW * 0.6), fontSize * 0.98);
-        ctx.restore();
-      }
-    }
+    const box = drawTimedBlock(ctx, {
+      cells,
+      time: isActive ? t : 999999,
+      activeToken: isActive ? findActiveTokenIndex(line, t) : -1,
+      centerX: 0,
+      centerY: 0,
+      originLeft: prefixX,
+      originTop: rowY,
+      fontSize,
+      maxWidth: maxW,
+      accent,
+      secondary,
+      glow,
+      alpha,
+      showCursor: isActive,
+      anim: isActive ? 1 : 0,
+    });
+    rowY += box.totalRows * lineH;
+    if (rowY > h - h * 0.08) break;
   }
   ctx.restore();
 
@@ -1617,12 +1650,12 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
   ctx.scale(zoom, zoom);
   ctx.translate(-w / 2, -h / 2);
 
-  const trueRealIdx = findActiveLine(lines, t);
-  const preRoll = trueRealIdx < 0 && isPreRoll(lines, t);
-  const activeIdx = trueRealIdx >= 0 ? trueRealIdx : preRoll ? 0 : -1;
+  const activeIdx = findActiveLine(lines, t);
   const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
-  const fontSize = Math.min(w * 0.074, minDim * 0.095) * fontScale;
+  const activeText = activeLine ? getLineText(activeLine) : '';
+  const baseFontSize = Math.min(w * 0.074, minDim * 0.095) * fontScale;
   const maxWidth = w * 0.86;
+  const fontSize = fitFontSize(ctx, activeText, baseFontSize, maxWidth, monoFont, 12);
   const leftGutter = w * 0.075;
 
   // Previous lines above the current line, dim grey-white
@@ -1649,20 +1682,18 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
       accent,
       secondary: bright,
       glow: 0,
+      anim: 0,
     });
     ctx.restore();
     stackBottom -= fontSize * 1.05;
   }
 
   if (activeLine) {
-    const text = getLineText(activeLine);
-    const cells = preRoll
-      ? applyPreRollTimings(buildRealCodeCells(text), t, activeLine.start)
-      : applyTimings(buildRealCodeCells(text), activeLine, text);
-    const activeToken = preRoll ? -1 : findActiveTokenIndex(activeLine, t);
+    const cells = applyTimings(buildRealCodeCells(activeText), activeLine, activeText);
+    const activeToken = findActiveTokenIndex(activeLine, t);
     const box = drawTimedBlock(ctx, {
       cells,
-      time: preRoll ? t : Math.max(t, activeLine.start),
+      time: t,
       activeToken,
       centerX: w / 2,
       centerY: h * 0.45,
@@ -1678,7 +1709,7 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
 
     // error squiggle (red) + occasional warning squiggle (yellow) under words
     const boxes = getWordBoxes(box.rows, box.charW, box.leftX, box.topY, box.lineH);
-    const seed = hashStr(text);
+    const seed = hashStr(activeText);
     let errDone = false;
     let warnDone = false;
     for (let i = 0; i < boxes.length && boxes[i].word.length >= 3; i += 1) {
@@ -1706,13 +1737,355 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
 }
 
 // ============================================================
+// 《3D MOTION》 — cosmic kinetic typography, one word per cut
+// ============================================================
+
+interface WordCut {
+  text: string;
+  start: number;
+  end: number;
+  lineIdx: number;
+  cutIdx: number;
+}
+
+type LyricToken = LyricLine['tokens'][number];
+
+function buildWordCutsForLine(line: LyricLine, lineIdx: number): WordCut[] {
+  const tokens = (line.tokens || []).filter((tk) => (tk.text || '').trim().length > 0);
+  if (tokens.length === 0) {
+    const raw = getLineText(line).replace(/^(\/\/|#)\s*/, '').trim();
+    const words = raw.split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [];
+    const start = Number.isFinite(line.start) ? line.start : 0;
+    const end = Math.max(start + 0.6, Number.isFinite(line.end) ? line.end : start + 2);
+    const per = (end - start) / words.length;
+    return words.map((w, i) => ({
+      text: w,
+      start: start + i * per,
+      end: Math.min(start + (i + 1) * per, start + i * per + 1.25),
+      lineIdx,
+      cutIdx: i,
+    }));
+  }
+  // Merge very close words into short phrases ("I SAID", "TO ME", "SEE CLEARLY")
+  const groups: LyricToken[][] = [];
+  let cur: LyricToken[] = [];
+  for (const tk of tokens) {
+    const prev = cur[cur.length - 1];
+    const curLen = cur.reduce((acc, x) => acc + x.text.length + 1, 0);
+    if (prev && (tk.start - prev.end > 0.16 || cur.length >= 2 || curLen + tk.text.length > 13)) {
+      groups.push(cur);
+      cur = [];
+    }
+    cur.push(tk);
+  }
+  if (cur.length > 0) groups.push(cur);
+
+  const cuts: WordCut[] = [];
+  for (let g = 0; g < groups.length; g += 1) {
+    const group = groups[g];
+    const start = Number.isFinite(group[0].start) ? group[0].start : Number.isFinite(line.start) ? line.start : 0;
+    const nextStart = g + 1 < groups.length ? groups[g + 1][0].start : Number.POSITIVE_INFINITY;
+    const lastTok = group[group.length - 1];
+    const groupEnd = Math.max(start + 0.45, Number.isFinite(lastTok.end) ? lastTok.end : start + 0.6);
+    let end = groupEnd;
+    if (Number.isFinite(nextStart) && nextStart > start) {
+      // cut on the next word, keeping each shot between 0.5 and 1.25 seconds
+      end = Math.min(nextStart, start + 1.25);
+    }
+    end = Math.max(end, start + 0.35);
+    cuts.push({
+      text: group.map((x) => x.text.trim()).join(' '),
+      start,
+      end,
+      lineIdx,
+      cutIdx: g,
+    });
+  }
+  return cuts;
+}
+
+function findActiveWordCut(lines: LyricLine[], t: number): WordCut | null {
+  const lineIdx = findActiveLine(lines, t);
+  if (lineIdx < 0) return null;
+  const cuts = buildWordCutsForLine(lines[lineIdx], lineIdx);
+  for (let i = 0; i < cuts.length; i += 1) {
+    const cut = cuts[i];
+    if (t >= cut.start - 0.02 && t < cut.end) return cut;
+  }
+  return null;
+}
+
+function drawCosmicScene(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  t: number,
+  strength: number
+): void {
+  const s = clamp(strength, 0, 1);
+  const maxDim = Math.max(w, h);
+
+  // Deep space gradient
+  const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.5, maxDim * 0.75);
+  bg.addColorStop(0, `rgba(11, 6, 32, ${(0.92 * s).toFixed(3)})`);
+  bg.addColorStop(0.55, `rgba(5, 3, 15, ${(0.88 * s).toFixed(3)})`);
+  bg.addColorStop(1, `rgba(2, 1, 6, ${(0.9 * s).toFixed(3)})`);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Bright teal and magenta light clouds
+  const clouds = [
+    {color: 'rgba(20, 230, 220, 0.30)', x: 0.25 + 0.08 * Math.sin(t * 0.21), y: 0.28 + 0.06 * Math.cos(t * 0.17), r: 0.55},
+    {color: 'rgba(255, 45, 210, 0.28)', x: 0.78 + 0.07 * Math.cos(t * 0.19 + 1), y: 0.34 + 0.07 * Math.sin(t * 0.23), r: 0.5},
+    {color: 'rgba(60, 120, 255, 0.22)', x: 0.55 + 0.1 * Math.sin(t * 0.13 + 2), y: 0.72 + 0.05 * Math.cos(t * 0.16), r: 0.6},
+    {color: 'rgba(255, 60, 180, 0.18)', x: 0.2 + 0.06 * Math.cos(t * 0.27 + 3), y: 0.78, r: 0.45},
+  ];
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const cl of clouds) {
+    const cx = w * cl.x;
+    const cy = h * cl.y;
+    const r = maxDim * cl.r;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, cl.color.replace(/[\d.]+\)$/, `${(0.3 * s).toFixed(3)})`));
+    g.addColorStop(0.45, cl.color.replace(/[\d.]+\)$/, `${(0.1 * s).toFixed(3)})`));
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
+
+  // Light bursts popping every ~2.2s
+  const burstPeriod = 2.2;
+  const burstPhase = (t % burstPeriod) / burstPeriod;
+  if (burstPhase < 0.32 && s > 0.1) {
+    const burstSeed = Math.floor(t / burstPeriod) * 7.13 + 1;
+    const bx = w * (0.2 + hash01(burstSeed) * 0.6);
+    const by = h * (0.2 + hash01(burstSeed + 2) * 0.55);
+    const br = maxDim * (0.18 + burstPhase * 0.9);
+    const a = (1 - burstPhase / 0.32) * 0.55 * s;
+    const col = Math.floor(burstSeed) % 2 === 0 ? '20, 235, 220' : '255, 45, 210';
+    const g = ctx.createRadialGradient(bx, by, 0, bx, by, br);
+    g.addColorStop(0, `rgba(${col}, ${a.toFixed(3)})`);
+    g.addColorStop(0.5, `rgba(${col}, ${(a * 0.35).toFixed(3)})`);
+    g.addColorStop(1, `rgba(${col}, 0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(bx - br, by - br, br * 2, br * 2);
+  }
+  ctx.restore();
+
+  // Twinkling stars
+  ctx.save();
+  const count = 90;
+  const scaleStar = Math.max(0.6, w / 1080);
+  for (let i = 0; i < count; i += 1) {
+    const x = hash01(i * 3.71 + 1) * w;
+    const y = hash01(i * 7.13 + 4) * h;
+    const r = (0.6 + hash01(i * 1.3 + 2) * 1.8) * scaleStar * 1.4;
+    const tw = 0.25 + 0.75 * Math.abs(Math.sin(t * (0.5 + hash01(i) * 1.4) + i * 1.7));
+    ctx.globalAlpha = 0.55 * tw * s;
+    ctx.fillStyle = i % 5 === 0 ? '#cfe8ff' : '#ffffff';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    if (i % 11 === 0 && tw > 0.82) {
+      ctx.globalAlpha = 0.5 * tw * s;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(0.8, r * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(x - r * 4, y);
+      ctx.lineTo(x + r * 4, y);
+      ctx.moveTo(x, y - r * 4);
+      ctx.lineTo(x, y + r * 4);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // Lens flare drifting slowly
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const fx = w * (0.3 + 0.4 * (0.5 + 0.5 * Math.sin(t * 0.33 + 0.4)));
+  const fy = h * (0.22 + 0.12 * Math.sin(t * 0.27 + 1.7));
+  const fr = maxDim * 0.11;
+  const fg = ctx.createRadialGradient(fx, fy, 0, fx, fy, fr);
+  fg.addColorStop(0, `rgba(255, 255, 255, ${(0.85 * s).toFixed(3)})`);
+  fg.addColorStop(0.18, `rgba(150, 225, 255, ${(0.5 * s).toFixed(3)})`);
+  fg.addColorStop(0.55, `rgba(255, 70, 220, ${(0.14 * s).toFixed(3)})`);
+  fg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = fg;
+  ctx.fillRect(fx - fr, fy - fr, fr * 2, fr * 2);
+  const streak = ctx.createLinearGradient(fx - w * 0.32, fy, fx + w * 0.32, fy);
+  streak.addColorStop(0, 'rgba(160, 230, 255, 0)');
+  streak.addColorStop(0.5, `rgba(190, 240, 255, ${(0.45 * s).toFixed(3)})`);
+  streak.addColorStop(1, 'rgba(160, 230, 255, 0)');
+  ctx.fillStyle = streak;
+  ctx.fillRect(fx - w * 0.32, fy - h * 0.003, w * 0.64, h * 0.006);
+  for (let i = 1; i <= 3; i += 1) {
+    const gx = w * 0.5 + (fx - w * 0.5) * -i * 0.55;
+    const gy = h * 0.45 + (fy - h * 0.45) * -i * 0.55;
+    const gr = fr * (0.28 + i * 0.1);
+    const gg = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+    gg.addColorStop(0, i % 2 === 0 ? `rgba(30, 220, 220, ${(0.16 * s).toFixed(3)})` : `rgba(255, 50, 210, ${(0.14 * s).toFixed(3)})`);
+    gg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gg;
+    ctx.fillRect(gx - gr, gy - gr, gr * 2, gr * 2);
+  }
+  ctx.restore();
+}
+
+function drawCosmicWord(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  cut: WordCut,
+  local: number
+): void {
+  const text = cut.text.toUpperCase();
+  if (!text) return;
+  const baseSize = Math.min(w * 0.215, h * 0.115);
+  const fontAt = (size: number) => `900 ${Math.round(size)}px ${SANS_FONT}`;
+  ctx.save();
+  ctx.font = fontAt(100);
+  const ratio = Math.max(0.1, ctx.measureText(text).width / 100);
+  ctx.restore();
+  const maxW = w * 0.84;
+  const stretch = 1.08;
+  const fontSize = Math.max(22, Math.min(baseSize, maxW / (ratio * stretch)));
+
+  // Deterministic placement/angle per cut — every word in a different place
+  const seed = hashStr(text) + cut.lineIdx * 131 + cut.cutIdx * 17.3;
+  const px = w * (0.24 + 0.52 * hash01(seed + 1));
+  const py = h * (0.26 + 0.46 * hash01(seed + 2));
+  const angle = (hash01(seed + 3) - 0.5) * 0.5;
+  const yaw = (hash01(seed + 4) - 0.5) * 1.1 + Math.sin(local * 2.4) * 0.18;
+  const tiltX = (hash01(seed + 5) - 0.5) * 0.35;
+
+  // Zoom punch + quick fade-in on each cut
+  const p = clamp(local / 0.16, 0, 1);
+  const scale = 1 + 0.28 * (1 - easeOutCubic(p));
+  const alpha = clamp(0.25 + 0.75 * easeOutCubic(clamp(local / 0.08, 0, 1)), 0, 1);
+  // Short shake right after the cut
+  const shakeAmp = Math.max(0, 1 - local / 0.2) * w * 0.016;
+  const shakeFrame = Math.floor((cut.start + local) * 60);
+  const shakeX = (hash01(shakeFrame * 3.1 + cut.cutIdx) - 0.5) * 2 * shakeAmp;
+  const shakeY = (hash01(shakeFrame * 5.7 + cut.cutIdx + 4) - 0.5) * 2 * shakeAmp;
+
+  const halfW = (fontSize * ratio * stretch) / 2 + w * 0.03;
+  const cx = clamp(px + shakeX, Math.min(w / 2, halfW), Math.max(w / 2, w - halfW));
+  const cy = clamp(py + shakeY, fontSize * 0.75 + h * 0.03, h - fontSize * 0.75 - h * 0.03);
+
+  const ribbon = hash01(seed + 6) > 0.42;
+  const depthColor = hash01(seed + 7) < 0.5 ? 'rgba(20, 210, 205, 0.85)' : 'rgba(255, 45, 205, 0.85)';
+  const depthDark = 'rgba(14, 10, 42, 0.95)';
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(cx, cy);
+  ctx.rotate(angle + (1 - easeOutCubic(p)) * 0.08 * (hash01(seed + 8) - 0.5));
+  ctx.scale(scale * stretch, scale);
+  ctx.font = fontAt(fontSize);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  if (ribbon) {
+    // Thin white light ribbon behind the text
+    const rw = Math.max(fontSize * 2.2, fontSize * ratio * 1.15);
+    const amp = fontSize * (0.22 + 0.08 * Math.sin(local * 3.1));
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.75;
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.shadowColor = 'rgba(170, 225, 255, 0.95)';
+    ctx.shadowBlur = fontSize * 0.35;
+    ctx.lineWidth = Math.max(2, fontSize * 0.022);
+    ctx.beginPath();
+    for (let i = 0; i <= 40; i += 1) {
+      const rx = -rw + (i / 40) * rw * 2;
+      const ry = Math.sin((i / 40) * Math.PI * 2.4 + local * 3.2 + seed) * amp * 0.35;
+      if (i === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 3D extruded back layers
+  const depthLen = fontSize * 0.26;
+  const dx = -Math.sin(yaw) * depthLen;
+  const dy = (0.35 + tiltX) * depthLen * 0.55;
+  const layers = 7;
+  for (let i = layers; i >= 1; i -= 1) {
+    const k = i / layers;
+    ctx.save();
+    ctx.globalAlpha = alpha * (0.55 + 0.35 * (1 - k));
+    ctx.fillStyle = k > 0.45 ? depthDark : depthColor;
+    ctx.fillText(text, dx * k, dy * k);
+    ctx.restore();
+  }
+
+  // Teal / magenta chromatic rim
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = alpha * 0.55;
+  ctx.fillStyle = 'rgba(40, 220, 220, 0.7)';
+  ctx.fillText(text, -fontSize * 0.018, 0);
+  ctx.fillStyle = 'rgba(255, 50, 210, 0.65)';
+  ctx.fillText(text, fontSize * 0.018, 0);
+  ctx.restore();
+
+  // Front cream face with soft blue-white glow
+  ctx.save();
+  ctx.fillStyle = '#FFF2D2';
+  ctx.shadowColor = 'rgba(160, 215, 255, 0.95)';
+  ctx.shadowBlur = fontSize * 0.42;
+  ctx.fillText(text, 0, 0);
+  ctx.shadowBlur = fontSize * 0.16;
+  ctx.fillText(text, 0, 0);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function renderCosmicTemplate(p: CodeTemplateFrameParams): void {
+  const {ctx, width: w, height: h, time: t, duration, settings, lines} = p;
+  const darkness = clamp(settings.bgDarkness ?? 0.68, 0.3, 0.9);
+
+  ctx.fillStyle = '#020106';
+  ctx.fillRect(0, 0, w, h);
+
+  // Optional user background photo / video, then the cosmic layer over it
+  let hasMedia = false;
+  if (p.bgVideo) {
+    hasMedia = drawCoverMedia(ctx, p.bgVideo, w, h, 1.03 + 0.03 * Math.sin(t * 0.2), 1) || hasMedia;
+  }
+  if (!hasMedia && p.bgImage) {
+    hasMedia = drawCoverMedia(ctx, p.bgImage, w, h, 1.04 + 0.06 * (0.5 + 0.5 * Math.sin(t * 0.09)), 1) || hasMedia;
+  }
+  if (hasMedia) {
+    ctx.fillStyle = `rgba(2, 1, 6, ${clamp(darkness, 0.3, 0.9).toFixed(3)})`;
+    ctx.fillRect(0, 0, w, h);
+  }
+  drawCosmicScene(ctx, w, h, t, hasMedia ? 0.6 : 1);
+  drawVignette(ctx, w, h, 0.55);
+
+  const cut = findActiveWordCut(lines, t);
+  if (cut) {
+    drawCosmicWord(ctx, w, h, cut, Math.max(0, t - cut.start));
+  }
+
+  drawGrain(ctx, w, h, t, settings.grainIntensity ?? 0.18);
+  fadeToBlack(ctx, w, h, duration, t);
+}
+
+// ============================================================
 
 export function isCodeTemplateTheme(theme: VisualSettings['theme']): boolean {
   return (
     theme === 'kod-sher' ||
     theme === 'editor' ||
     theme === 'neon-terminal' ||
-    theme === 'real-code'
+    theme === 'real-code' ||
+    theme === 'cosmic-3d'
   );
 }
 
@@ -1729,6 +2102,10 @@ export function renderCodeTemplateFrame(params: CodeTemplateFrameParams): void {
   }
   if (theme === 'real-code') {
     renderRealCodeTemplate(params);
+    return;
+  }
+  if (theme === 'cosmic-3d') {
+    renderCosmicTemplate(params);
     return;
   }
   renderNeonTerminal(params);
