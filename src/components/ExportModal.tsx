@@ -407,7 +407,8 @@ export function ExportModal({
         setEngineMeta(
           `${fastResult.renderSeconds} s · ${fastResult.totalFrames} kadr · ${fastResult.effectiveFps} kadr/s (WebCodecs MP4)`
         );
-        void saveVideoToLibrary({
+        setStatusMsg('Kutubxonaga saqlanmoqda...');
+        await saveVideoToLibrary({
           blob: fastResult.blob,
           fileName: fastResult.fileName,
           template: project.settings.theme,
@@ -689,7 +690,8 @@ export function ExportModal({
       replaceCompletedUrl(finalBlob, outName);
       setProgress(100);
       setEngineMeta(`${renderSeconds} s · MediaRecorder ${ext.toUpperCase()}`);
-      void saveVideoToLibrary({
+      setStatusMsg('Kutubxonaga saqlanmoqda...');
+      await saveVideoToLibrary({
         blob: finalBlob,
         fileName: outName,
         template: project.settings.theme,

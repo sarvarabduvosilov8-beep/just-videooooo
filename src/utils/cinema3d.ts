@@ -607,6 +607,7 @@ interface CinemaEngine {
   glowMaterials: THREE.SpriteMaterial[];
   flashes: THREE.Sprite[];
   flashMats: THREE.SpriteMaterial[];
+  vignette: THREE.Mesh;
   envRT: THREE.WebGLRenderTarget | null;
   activeStrong: number;
 }
@@ -626,6 +627,32 @@ function makeGlowTexture(inner = 0.2): THREE.Texture {
     g.addColorStop(inner, 'rgba(255,255,255,0.72)');
     g.addColorStop(0.55, 'rgba(255,255,255,0.22)');
     g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeVignetteTexture(): THREE.Texture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(
+      size * 0.5,
+      size * 0.47,
+      size * 0.3,
+      size * 0.5,
+      size * 0.5,
+      size * 0.78
+    );
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(0.72, 'rgba(0,0,0,0.18)');
+    g.addColorStop(1, 'rgba(0,0,0,0.5)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, size, size);
   }
@@ -679,7 +706,9 @@ function ensureEngine(): CinemaEngine | null {
     canvas.height = 8;
     const renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      // Scene is rendered through EffectComposer render targets (no MSAA there),
+      // so disabling default-framebuffer AA keeps the final blit fast on phones.
+      antialias: false,
       alpha: false,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true,
@@ -697,6 +726,22 @@ function ensureEngine(): CinemaEngine | null {
     const camera = new THREE.PerspectiveCamera(38, 9 / 16, 0.1, 200);
     camera.position.set(0, 0.4, 7);
     scene.add(camera);
+
+    // Light vignette lives in WebGL (camera-attached overlay) so preview and the
+    // direct WebGL export path look identical with zero extra 2D canvas work.
+    const vignetteMat = new THREE.MeshBasicMaterial({
+      map: makeVignetteTexture(),
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    vignetteMat.fog = false;
+    const vignette = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), vignetteMat);
+    vignette.position.set(0, 0, -1);
+    vignette.renderOrder = 90;
+    vignette.frustumCulled = false;
+    camera.add(vignette);
 
     let envRT: THREE.WebGLRenderTarget | null = null;
     try {
@@ -938,6 +983,7 @@ function ensureEngine(): CinemaEngine | null {
       glowMaterials: [],
       flashes,
       flashMats,
+      vignette,
       envRT,
       activeStrong: 0.3,
     };
@@ -1847,8 +1893,7 @@ function updateEnvironment(
 // Public frame renderer
 // ============================================================
 
-export interface CinemaFrameParams {
-  ctx: CanvasRenderingContext2D;
+export interface CinemaRenderInput {
   width: number;
   height: number;
   time: number;
@@ -1856,6 +1901,10 @@ export interface CinemaFrameParams {
   lines: LyricLine[];
   settings: VisualSettings;
   preview?: boolean;
+}
+
+export interface CinemaFrameParams extends CinemaRenderInput {
+  ctx: CanvasRenderingContext2D;
 }
 
 function drawCinemaFallback2D(p: CinemaFrameParams): void {
@@ -1933,24 +1982,14 @@ function drawCinemaFallback2D(p: CinemaFrameParams): void {
   ctx.restore();
 }
 
-function drawCinemaVignette2D(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-  const vig = ctx.createRadialGradient(
-    w * 0.5,
-    h * 0.47,
-    Math.min(w, h) * 0.3,
-    w * 0.5,
-    h * 0.5,
-    Math.max(w, h) * 0.78
-  );
-  vig.addColorStop(0, 'rgba(0,0,0,0)');
-  vig.addColorStop(0.72, 'rgba(0,0,0,0.18)');
-  vig.addColorStop(1, 'rgba(0,0,0,0.5)');
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, w, h);
+function updateVignetteMesh(cam: THREE.PerspectiveCamera, vignette: THREE.Mesh, aspect: number): void {
+  // Plane sits 1 unit in front of the camera; scale it to fill the frustum
+  const vh = 2 * Math.tan((cam.fov * Math.PI) / 360) * 1;
+  vignette.scale.set(vh * aspect, vh, 1);
 }
 
 function renderThreeFrame(
-  p: CinemaFrameParams,
+  p: CinemaRenderInput,
   eng: CinemaEngine,
   primaryId: CinemaFontId,
   primary: CinemaFont,
@@ -1967,6 +2006,10 @@ function renderThreeFrame(
     eng.height = rh;
     eng.renderer.setSize(rw, rh, false);
     if (eng.composer) eng.composer.setSize(rw, rh);
+    // Bloom runs at half resolution: same soft glow, ~4x cheaper on phones
+    if (eng.bloom) {
+      eng.bloom.setSize(Math.max(8, Math.round(rw * 0.5)), Math.max(8, Math.round(rh * 0.5)));
+    }
   }
 
   const aspect = p.width / p.height;
@@ -1975,6 +2018,7 @@ function renderThreeFrame(
     cam.aspect = aspect;
     cam.updateProjectionMatrix();
   }
+  updateVignetteMesh(cam, eng.vignette, aspect);
 
   const glow = clamp01(s.cinemaGlow ?? 0.65);
   const particles = clamp01(s.cinemaParticleAmount ?? 0.6);
@@ -2042,10 +2086,25 @@ function renderThreeFrame(
     if (uniforms?.damp) uniforms.damp.value = damp;
   }
 
-  cam.updateMatrixWorld();
-  eng.scene.updateMatrixWorld(true);
+  // Camera/root matrices needed by fit + flash placement are updated above;
+  // the renderer updates the rest of the scene graph itself during render().
   if (eng.composer) eng.composer.render();
   else eng.renderer.render(eng.scene, cam);
+}
+
+/** Renders the 3D Cinema frame directly into its WebGL canvas (used by the fast exporter). */
+export function renderCinemaFrameToWebGL(p: CinemaRenderInput): HTMLCanvasElement | null {
+  const fontId = normalizeCinemaFont(p.settings.cinemaFont);
+  const primary = getCinemaFontSync(fontId);
+  const fallback = getCinemaFontSync('montserrat');
+  const eng = ensureEngine();
+  if (!primary || !fallback || !eng) return null;
+  try {
+    renderThreeFrame(p, eng, fontId, primary, fallback);
+    return eng.renderer.domElement;
+  } catch {
+    return null;
+  }
 }
 
 export function renderCinemaFrame(p: CinemaFrameParams): void {
@@ -2070,7 +2129,6 @@ export function renderCinemaFrame(p: CinemaFrameParams): void {
     p.ctx.fillStyle = '#02010a';
     p.ctx.fillRect(0, 0, p.width, p.height);
     p.ctx.drawImage(eng.renderer.domElement, 0, 0, p.width, p.height);
-    drawCinemaVignette2D(p.ctx, p.width, p.height);
     p.ctx.restore();
   } catch {
     drawCinemaFallback2D(p);

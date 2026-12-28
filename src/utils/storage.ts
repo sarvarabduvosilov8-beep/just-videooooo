@@ -19,7 +19,7 @@ function openAudioDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveAudioBlob(projectId: string, blob: Blob): Promise<void> {
+export async function saveAudioBlob(projectId: string, blob: Blob): Promise<boolean> {
   try {
     const db = await openAudioDb();
     await new Promise<void>((resolve, reject) => {
@@ -29,8 +29,10 @@ export async function saveAudioBlob(projectId: string, blob: Blob): Promise<void
       tx.onerror = () => reject(tx.error);
     });
     db.close();
+    return true;
   } catch (err) {
     console.warn('IndexedDB audio save failed:', err);
+    return false;
   }
 }
 

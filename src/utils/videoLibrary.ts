@@ -13,7 +13,6 @@ export interface LibraryVideoMeta {
 
 const META_KEY = 'kodlyric_video_library_v1';
 const KEEP_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_FREE_VIDEOS = 20;
 
 const TEMPLATE_LABELS: Record<string, string> = {
   'kod-sher': "Kod-She'r",
@@ -45,13 +44,13 @@ function readMeta(): LibraryVideoMeta[] {
 
 function writeMeta(list: LibraryVideoMeta[]): void {
   try {
-    localStorage.setItem(META_KEY, JSON.stringify(list.slice(0, 60)));
+    localStorage.setItem(META_KEY, JSON.stringify(list));
   } catch {
     // localStorage full — try without thumbnails
     try {
       localStorage.setItem(
         META_KEY,
-        JSON.stringify(list.map((v) => ({...v, thumbnail: undefined})).slice(0, 60))
+        JSON.stringify(list.map((v) => ({...v, thumbnail: undefined})))
       );
     } catch {
       // ignore
@@ -138,8 +137,10 @@ export async function saveVideoToLibrary(info: {
 }): Promise<LibraryVideoMeta | null> {
   try {
     const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    await saveAudioBlob(`vid_${id}`, info.blob);
-    const thumbnail = await makeThumbnail(info.blob, info.duration);
+    // Save the video blob first; abort only if IndexedDB actually rejected the write
+    const saved = await saveAudioBlob(`vid_${id}`, info.blob);
+    if (!saved) return null;
+
     const meta: LibraryVideoMeta = {
       id,
       fileName: info.fileName || 'video.mp4',
@@ -148,18 +149,26 @@ export async function saveVideoToLibrary(info: {
       duration: Math.max(0, Number(info.duration.toFixed(1))),
       size: info.blob.size,
       createdAt: Date.now(),
-      thumbnail,
+      thumbnail: undefined,
     };
+    // Metadata is stored right away so the video is in the library even if the app
+    // closes while the thumbnail is still being generated.
     const list = readMeta();
     list.unshift(meta);
-    // keep at most 60 in storage; retention prunes to 20 for free users
-    if (list.length > 60) {
-      const removed = list.slice(60);
-      writeMeta(list.slice(0, 60));
-      for (const v of removed) deleteAudioBlob(`vid_${v.id}`).catch(() => {});
-    } else {
-      writeMeta(list);
-    }
+    writeMeta(list);
+
+    // Thumbnail is generated in the background and patched into the saved entry
+    makeThumbnail(info.blob, info.duration)
+      .then((thumbnail) => {
+        if (!thumbnail) return;
+        const current = readMeta();
+        const target = current.find((v) => v.id === id);
+        if (!target) return;
+        target.thumbnail = thumbnail;
+        writeMeta(current);
+      })
+      .catch(() => {});
+
     return meta;
   } catch {
     return null;
@@ -177,7 +186,7 @@ export async function deleteLibraryVideo(id: string): Promise<void> {
 }
 
 /**
- * Retention: normal users keep videos for 7 days (max 20); admin keeps them forever.
+ * Retention: normal users keep videos for 7 days; admin keeps them forever.
  */
 export async function pruneLibrary(isAdmin: boolean): Promise<LibraryVideoMeta[]> {
   let list = readMeta().sort((a, b) => b.createdAt - a.createdAt);
@@ -189,7 +198,7 @@ export async function pruneLibrary(isAdmin: boolean): Promise<LibraryVideoMeta[]
   const keep: LibraryVideoMeta[] = [];
   const remove: LibraryVideoMeta[] = [];
   for (const v of list) {
-    if (v.createdAt < cutoff || keep.length >= MAX_FREE_VIDEOS) remove.push(v);
+    if (v.createdAt < cutoff) remove.push(v);
     else keep.push(v);
   }
   if (remove.length > 0) {

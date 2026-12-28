@@ -2,7 +2,7 @@ import {ArrayBufferTarget, Muxer} from 'mp4-muxer';
 import type {ExportFps, ExportResolution, ProjectData} from '../types';
 import {masterAudioBuffer} from './audioMaster';
 import {createCameraState, renderKineticFrame} from './canvasRenderer';
-import {prepareCinema3D} from './cinema3d';
+import {prepareCinema3D, renderCinemaFrameToWebGL} from './cinema3d';
 
 export interface FastExportOptions {
   canvas: HTMLCanvasElement;
@@ -440,6 +440,31 @@ export async function exportVideoWithWebCodecs(
     const dt = 1 / fps;
     const camera = createCameraState();
     const uiYieldStep = fps >= 120 ? 6 : fps >= 60 ? 4 : 3;
+    const isCinemaTheme = project.settings.theme === 'cinema-3d';
+
+    const renderWith2D = (frameTime: number, snap: boolean): void => {
+      try {
+        renderKineticFrame({
+          ctx,
+          width: safeW,
+          height: safeH,
+          time: frameTime,
+          dt,
+          duration,
+          fileName: project.fileName,
+          lines: project.lines,
+          settings: project.settings,
+          camera,
+          snapCamera: snap,
+          bgImage,
+          bgVideo,
+          logoImage,
+          gallery,
+        });
+      } catch {
+        // one bad frame must never abort the whole export (and lose the audio track)
+      }
+    };
 
     onProgress(12, `Tezkor render (${resolution.toUpperCase()} · ${fps} fps)...`);
 
@@ -451,33 +476,43 @@ export async function exportVideoWithWebCodecs(
       if (bgVideo) {
         await seekBgVideo(bgVideo, t);
       }
-      try {
-        renderKineticFrame({
-          ctx,
+
+      // 3D Cinema renders straight into its WebGL canvas; VideoFrame reads it
+      // directly, skipping the expensive full-res 2D canvas copy every frame.
+      let frameSource: HTMLCanvasElement = canvas;
+      let renderedDirectly = false;
+      if (isCinemaTheme) {
+        const glCanvas = renderCinemaFrameToWebGL({
           width: safeW,
           height: safeH,
           time: t,
-          dt,
           duration,
-          fileName: project.fileName,
           lines: project.lines,
           settings: project.settings,
-          camera,
-          snapCamera: i === 0,
-          bgImage,
-          bgVideo,
-          logoImage,
-          gallery,
         });
-      } catch {
-        // one bad frame must never abort the whole export (and lose the audio track)
+        if (glCanvas) {
+          frameSource = glCanvas;
+          renderedDirectly = true;
+        }
+      }
+      if (!renderedDirectly) {
+        renderWith2D(t, i === 0);
       }
 
       const timestampUs = Math.round(i * frameDurationUs);
-      const frame = new VideoFrame(canvas, {
-        timestamp: timestampUs,
-        duration: frameDurationUs,
-      });
+      let frame: VideoFrame;
+      try {
+        frame = new VideoFrame(frameSource, {
+          timestamp: timestampUs,
+          duration: frameDurationUs,
+        });
+      } catch {
+        renderWith2D(t, i === 0);
+        frame = new VideoFrame(canvas, {
+          timestamp: timestampUs,
+          duration: frameDurationUs,
+        });
+      }
       videoEncoder.encode(frame, {keyFrame: i % keyframeInterval === 0});
       frame.close();
 

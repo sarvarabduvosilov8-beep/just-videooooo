@@ -59,6 +59,7 @@ import {
   saveLogoBlob,
 } from './utils/storage';
 import {initTelegramMiniApp, triggerHaptic} from './utils/telegram';
+import {pruneLibrary} from './utils/videoLibrary';
 
 const TEMPLATES: Array<{id: ThemeMode; name: string; desc: string}> = [
   {id: 'kod-sher', name: "Kod-She'r", desc: 'Qora fon · ulkan kod satrlar · glitch'},
@@ -206,6 +207,7 @@ export default function App() {
   const lyricsFileRef = useRef<HTMLInputElement | null>(null);
   const bgUrlRef = useRef<string | null>(null);
   const defaultsAppliedRef = useRef(false);
+  const retentionPrunedRef = useRef(false);
 
   useEffect(() => {
     const init = initTelegramMiniApp();
@@ -272,6 +274,29 @@ export default function App() {
   useEffect(() => {
     refreshQuota();
   }, [refreshQuota]);
+
+  // Auto-library retention: admin keeps everything forever; regular users'
+  // videos and projects are removed automatically after 7 days.
+  useEffect(() => {
+    if (!quota || retentionPrunedRef.current) return;
+    retentionPrunedRef.current = true;
+    const isAdmin = Boolean(quota.unlimited);
+    void pruneLibrary(isAdmin).catch(() => {});
+    if (isAdmin) return;
+
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const currentActiveId = activeId;
+    setProjects((list) => {
+      const stale = list.filter((p) => p.id !== currentActiveId && p.updatedAt < cutoff);
+      if (stale.length === 0) return list;
+      for (const p of stale) {
+        void deleteAudioBlob(p.id);
+        void deleteLogoBlob(p.id);
+        void deleteBgImageBlob(p.id);
+      }
+      return list.filter((p) => p.id === currentActiveId || p.updatedAt >= cutoff);
+    });
+  }, [quota, activeId]);
 
   // Load audio for active project
   useEffect(() => {
