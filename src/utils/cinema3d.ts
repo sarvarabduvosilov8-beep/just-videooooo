@@ -801,40 +801,45 @@ function ensureEngine(): CinemaEngine | null {
     dust.frustumCulled = false;
     scene.add(dust);
 
-    // Nebula fog sprites (deep background)
+    // Nebula fog sprites (deep background) — spread deliberately across the frame
     const nebula: NebulaSprite[] = [];
     const nebRand = mulberry32(9001);
     const nebTexA = makeNebulaTexture(101);
     const nebTexB = makeNebulaTexture(202);
-    for (let i = 0; i < 7; i += 1) {
-      const warm = i % 2 === 1;
+    const nebulaSpots: Array<{x: number; y: number; z: number; scale: number; warm: boolean}> = [
+      {x: -4.8, y: 4.2, z: -22, scale: 20, warm: false},
+      {x: 4.6, y: 3.4, z: -24, scale: 22, warm: true},
+      {x: -4.2, y: -4.4, z: -20, scale: 21, warm: true},
+      {x: 4.4, y: -4.0, z: -26, scale: 23, warm: false},
+      {x: 0.2, y: 6.2, z: -32, scale: 27, warm: false},
+      {x: -0.6, y: -5.8, z: -30, scale: 25, warm: true},
+      {x: 0, y: 0.3, z: -38, scale: 34, warm: false},
+    ];
+    for (let i = 0; i < nebulaSpots.length; i += 1) {
+      const spot = nebulaSpots[i];
       const material = new THREE.SpriteMaterial({
-        map: warm ? nebTexB : nebTexA,
+        map: spot.warm ? nebTexB : nebTexA,
         color: 0xffffff,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.18,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
       material.fog = false;
       const sprite = new THREE.Sprite(material);
-      const scale = 24 + nebRand() * 20;
-      const baseX = (nebRand() - 0.5) * 26;
-      const baseY = (nebRand() - 0.5) * 32;
-      const baseZ = -18 - nebRand() * 32;
-      sprite.position.set(baseX, baseY, baseZ);
-      sprite.scale.set(scale, scale, 1);
+      sprite.position.set(spot.x, spot.y, spot.z);
+      sprite.scale.set(spot.scale, spot.scale, 1);
       sprite.renderOrder = 1;
       scene.add(sprite);
       nebula.push({
         sprite,
         material,
-        baseX,
-        baseY,
-        baseZ,
-        scale,
+        baseX: spot.x,
+        baseY: spot.y,
+        baseZ: spot.z,
+        scale: spot.scale,
         phase: nebRand() * Math.PI * 2,
-        warm,
+        warm: spot.warm,
       });
     }
 
