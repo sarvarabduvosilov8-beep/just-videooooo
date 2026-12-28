@@ -2177,10 +2177,10 @@ function renderThreeFrame(
       // Soft dark shade behind the phrase improves contrast over bright stars
       TMP_A.copy(rt.root.position);
       TMP_B.copy(TMP_A).sub(cam.position).normalize();
-      eng.shade.position.copy(TMP_A).addScaledVector(TMP_B, 1.25);
-      const shadeW = Math.max(2.2, rt.totalWidth * rt.root.scale.x * 1.9);
-      eng.shade.scale.set(shadeW, shadeW * 0.85, 1);
-      eng.shadeMat.opacity = 0.42;
+      eng.shade.position.copy(TMP_A).addScaledVector(TMP_B, 1.8);
+      const shadeW = Math.max(2.6, rt.totalWidth * rt.root.scale.x * 2.3);
+      eng.shade.scale.set(shadeW, shadeW * 0.82, 1);
+      eng.shadeMat.opacity = 0.34;
       eng.shade.visible = true;
 
       if (active.preset === 7) {
