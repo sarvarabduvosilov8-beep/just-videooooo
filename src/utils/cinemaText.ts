@@ -101,17 +101,17 @@ export function getCinemaMaterials(): CinemaMaterials {
   if (materials) return materials;
 
   const front = new THREE.MeshStandardMaterial({
-    color: 0xfff5dd,
-    roughness: 0.55,
+    color: 0xfff6e2,
+    roughness: 0.5,
     metalness: 0.0,
-    emissive: 0x6a4a1e,
-    emissiveIntensity: 0.34,
+    emissive: 0xffe9c2,
+    emissiveIntensity: 0.5,
   });
 
   const side = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.45,
-    metalness: 0.16,
+    roughness: 0.42,
+    metalness: 0.12,
   });
   side.onBeforeCompile = (shader) => {
     shader.uniforms.uSideA = {value: sideColors.a.clone()};
@@ -127,26 +127,30 @@ export function getCinemaMaterials(): CinemaMaterials {
       .replace(
         '#include <color_fragment>',
         '#include <color_fragment>\ndiffuseColor.rgb = mix( uSideA, uSideB, clamp( vSideT, 0.0, 1.0 ) );'
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance += mix( uSideA, uSideB, clamp( vSideT, 0.0, 1.0 ) ) * 0.45;'
       );
     (side.userData as {shader?: {uniforms: SideShaderUniforms}}).shader = shader as unknown as {
       uniforms: SideShaderUniforms;
     };
   };
-  side.customProgramCacheKey = () => 'cinema3d-side-v1';
+  side.customProgramCacheKey = () => 'cinema3d-side-v2';
 
   const goldFront = new THREE.MeshStandardMaterial({
-    color: 0xffd45c,
-    metalness: 0.22,
-    roughness: 0.38,
-    emissive: 0x8a5600,
+    color: 0xffe07a,
+    metalness: 0.08,
+    roughness: 0.35,
+    emissive: 0xffb232,
     emissiveIntensity: 0.55,
   });
   const goldSide = new THREE.MeshStandardMaterial({
-    color: 0xffb03a,
-    metalness: 0.22,
-    roughness: 0.42,
-    emissive: 0x6a3600,
-    emissiveIntensity: 0.45,
+    color: 0xffb84a,
+    metalness: 0.08,
+    roughness: 0.4,
+    emissive: 0xc06a12,
+    emissiveIntensity: 0.5,
   });
 
   const ghostFront = new THREE.MeshBasicMaterial({

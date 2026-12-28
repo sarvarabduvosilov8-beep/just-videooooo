@@ -594,55 +594,165 @@ function cssRgbaFromColor(color: THREE.Color, alpha: number): string {
 }
 
 function getNebulaBackgroundTexture(theme: CinemaColorTheme, strong: number): THREE.CanvasTexture {
-  const bucket = Math.round(strong * 10) / 10;
-  const key = `${theme}:${bucket.toFixed(1)}`;
+  const warmBucket = strong > 0.55 ? 1 : 0;
+  const key = `${theme}:${warmBucket}`;
   const cached = nebulaBgCache.get(key);
   if (cached) return cached;
 
-  const w = 256;
-  const h = 456;
+  const w = 450;
+  const h = 800;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (ctx) {
+    const pal = getPalette(theme, warmBucket * 0.9);
+    const rand = mulberry32(4711 + warmBucket * 97 + theme.length * 31);
+
     // Deep space base
-    const base = ctx.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.82);
-    base.addColorStop(0, '#120a30');
-    base.addColorStop(0.5, '#070318');
-    base.addColorStop(1, '#020106');
+    const base = ctx.createRadialGradient(w * 0.46, h * 0.44, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.85);
+    base.addColorStop(0, '#0b0922');
+    base.addColorStop(0.5, '#05040f');
+    base.addColorStop(1, '#010004');
     ctx.fillStyle = base;
     ctx.fillRect(0, 0, w, h);
 
-    const pal = getPalette(theme, bucket);
-    const spots: Array<[number, number, number, number, boolean]> = [
-      [0.22, 0.24, 0.42, 0.75, false],
-      [0.78, 0.3, 0.38, 0.7, true],
-      [0.26, 0.72, 0.36, 0.6, true],
-      [0.76, 0.7, 0.34, 0.66, false],
-      [0.5, 0.48, 0.5, 0.55, false],
-    ];
+    // Soft colored nebula patches
     ctx.globalCompositeOperation = 'lighter';
-    for (const [px, py, pr, alpha, warm] of spots) {
+    const clouds: Array<[number, number, number, number, boolean]> = [
+      [0.2, 0.2, 0.42, 0.34, false],
+      [0.8, 0.28, 0.4, 0.3, true],
+      [0.18, 0.78, 0.38, 0.28, true],
+      [0.82, 0.74, 0.36, 0.3, false],
+      [0.5, 0.5, 0.55, 0.22, false],
+    ];
+    for (const [px, py, pr, alpha, warm] of clouds) {
       const cx = px * w;
       const cy = py * h;
       const r = pr * w;
       const c = warm ? pal.nebulaB : pal.nebulaA;
       const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
       g.addColorStop(0, cssRgbaFromColor(c, alpha));
-      g.addColorStop(0.5, cssRgbaFromColor(c, alpha * 0.35));
+      g.addColorStop(0.5, cssRgbaFromColor(c, alpha * 0.4));
       g.addColorStop(1, cssRgbaFromColor(c, 0));
       ctx.fillStyle = g;
       ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
     }
+
+    // Milky Way band (diagonal luminous river of stars with dark dust lanes)
+    const bandAngle = Math.atan2(-0.84 * h, 0.88 * w);
+    const bandPoint = (t: number) => ({
+      x: w * (0.06 + 0.88 * t),
+      y: h * (0.92 - 0.84 * t) + Math.sin(t * Math.PI * 2) * h * 0.035,
+    });
+    for (let i = 0; i < 52; i += 1) {
+      const t = i / 51;
+      const pt = bandPoint(t);
+      const rw = w * (0.14 + 0.09 * Math.sin(t * Math.PI)) * (0.85 + rand() * 0.35);
+      const rh = rw * (0.42 + rand() * 0.3);
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(bandAngle);
+      ctx.scale(rw, rh);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      const core = rand() > 0.45;
+      g.addColorStop(0, core ? 'rgba(255,244,224,0.13)' : 'rgba(176,196,255,0.12)');
+      g.addColorStop(0.45, core ? 'rgba(210,205,255,0.06)' : 'rgba(150,165,255,0.055)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
+    }
+    // Dark dust lanes across the Milky Way
+    ctx.globalCompositeOperation = 'source-over';
+    for (let i = 0; i < 22; i += 1) {
+      const t = 0.04 + rand() * 0.92;
+      const pt = bandPoint(t);
+      const off = (rand() - 0.5) * w * 0.09;
+      const x = pt.x + Math.cos(bandAngle + Math.PI / 2) * off;
+      const y = pt.y + Math.sin(bandAngle + Math.PI / 2) * off;
+      const rw = w * (0.05 + rand() * 0.08);
+      const rh = rw * (0.22 + rand() * 0.2);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(bandAngle);
+      ctx.scale(rw, rh);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      g.addColorStop(0, 'rgba(4,3,12,0.32)');
+      g.addColorStop(0.6, 'rgba(4,3,12,0.14)');
+      g.addColorStop(1, 'rgba(4,3,12,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
+    }
+
+    // Starfield: dense stars along the Milky Way + sparse stars everywhere
+    ctx.globalCompositeOperation = 'lighter';
+    const starPalette = ['#ffffff', '#e6f0ff', '#cfe2ff', '#fff0d8', '#e9dcff'];
+    const drawBgStar = (x: number, y: number, r: number, alpha: number, color: string) => {
+      ctx.globalAlpha = clamp01(alpha);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    const perpAngle = bandAngle + Math.PI / 2;
+    for (let i = 0; i < 900; i += 1) {
+      const t = rand();
+      const pt = bandPoint(t);
+      const off = (rand() + rand() + rand() - 1.5) * w * 0.085;
+      const x = pt.x + Math.cos(perpAngle) * off;
+      const y = pt.y + Math.sin(perpAngle) * off;
+      const r = 0.3 + rand() * rand() * 1.15;
+      drawBgStar(x, y, r, 0.25 + rand() * 0.7, starPalette[Math.floor(rand() * starPalette.length)]);
+    }
+    for (let i = 0; i < 760; i += 1) {
+      const x = rand() * w;
+      const y = rand() * h;
+      const r = 0.25 + rand() * rand() * 1.1;
+      drawBgStar(x, y, r, 0.18 + rand() * 0.72, starPalette[Math.floor(rand() * starPalette.length)]);
+    }
+    // Bright hero stars with soft glow and tiny cross flares
+    for (let i = 0; i < 26; i += 1) {
+      const x = rand() * w;
+      const y = rand() * h;
+      const r = 0.8 + rand() * 1.3;
+      const glowR = r * (5 + rand() * 5);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, glowR);
+      g.addColorStop(0, 'rgba(255,255,255,0.85)');
+      g.addColorStop(0.25, 'rgba(200,225,255,0.35)');
+      g.addColorStop(1, 'rgba(160,190,255,0)');
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = g;
+      ctx.fillRect(x - glowR, y - glowR, glowR * 2, glowR * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.globalAlpha = 0.95;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.45;
+      ctx.strokeStyle = 'rgba(220,235,255,0.75)';
+      ctx.lineWidth = Math.max(0.5, r * 0.35);
+      const spike = r * (4 + rand() * 3);
+      ctx.beginPath();
+      ctx.moveTo(x - spike, y);
+      ctx.lineTo(x + spike, y);
+      ctx.moveTo(x, y - spike);
+      ctx.lineTo(x, y + spike);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
   nebulaBgCache.set(key, tex);
   // Keep only a few cached palette variants
-  while (nebulaBgCache.size > 5) {
+  while (nebulaBgCache.size > 4) {
     const oldestKey = nebulaBgCache.keys().next().value as string | undefined;
     if (!oldestKey || oldestKey === key) break;
     const old = nebulaBgCache.get(oldestKey);
@@ -674,6 +784,8 @@ interface CinemaEngine {
   glowTex: THREE.Texture;
   flashes: THREE.Sprite[];
   flashMats: THREE.SpriteMaterial[];
+  shade: THREE.Sprite;
+  shadeMat: THREE.SpriteMaterial;
   vignette: THREE.Mesh;
   bgKey: string;
   activeStrong: number;
@@ -935,6 +1047,21 @@ function ensureEngine(): CinemaEngine | null {
       flashMats.push(material);
     }
 
+    // Soft dark halo behind the lyrics so words always pop against the cosmos
+    const shadeMat = new THREE.SpriteMaterial({
+      map: glowTex,
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      depthTest: true,
+    });
+    shadeMat.fog = false;
+    const shade = new THREE.Sprite(shadeMat);
+    shade.visible = false;
+    shade.renderOrder = 0;
+    scene.add(shade);
+
     let composer: EffectComposer | null = null;
     let bloom: UnrealBloomPass | null = null;
     try {
@@ -970,6 +1097,8 @@ function ensureEngine(): CinemaEngine | null {
       glowTex,
       flashes,
       flashMats,
+      shade,
+      shadeMat,
       vignette,
       bgKey: '',
       activeStrong: 0.3,
@@ -1729,11 +1858,21 @@ function fitPhraseToSafeZone(eng: CinemaEngine, rt: PhraseRuntime, aspect: numbe
   const w = box.maxX - box.minX;
   const h = box.maxY - box.minY;
 
-  // Safety pass: shrink only when the phrase would overflow the safe rect, so
-  // camera moves (dolly / orbit / side view) still read naturally while the
-  // text always stays fully on screen and readable.
-  if (w > safeW || h > safeH) {
-    let factor = Math.min(safeW / Math.max(1e-4, w), safeH / Math.max(1e-4, h)) * 0.97;
+  // Scale up when a shot makes the words smaller than the target size so lyrics
+  // stay big and cinematic; close-up shots keep growing naturally until they
+  // would overflow, then the safety pass below shrinks only as much as needed.
+  const upFactor = Math.min((safeW * 0.9) / Math.max(1e-4, w), (safeH * 0.56) / Math.max(1e-4, h));
+  if (upFactor > 1.01) {
+    root.scale.multiplyScalar(clamp(upFactor, 1, 2.8));
+    root.updateMatrixWorld(true);
+    box = projectRuntimeBox(rt, cam);
+  }
+
+  // Safety pass: never overflow the safe rect (top 12%, bottom 20%, right 12%)
+  const w2 = box.maxX - box.minX;
+  const h2 = box.maxY - box.minY;
+  if (w2 > safeW || h2 > safeH) {
+    let factor = Math.min(safeW / Math.max(1e-4, w2), safeH / Math.max(1e-4, h2)) * 0.97;
     factor = clamp(factor, 0.2, 1);
     if (factor < 0.998) {
       root.scale.multiplyScalar(factor);
@@ -1859,7 +1998,7 @@ function updateEnvironment(
     eng.scene.fog.density = 0.018 + 0.01 * (1 - strong);
   }
   // One pre-rendered nebula texture replaces several full-screen additive sprites
-  const bgKey = `${theme}:${Math.round(strong * 10) / 10}`;
+  const bgKey = `${theme}:${strong > 0.55 ? 1 : 0}`;
   if (eng.bgKey !== bgKey) {
     eng.bgKey = bgKey;
     eng.scene.background = getNebulaBackgroundTexture(theme, strong);
@@ -2035,6 +2174,15 @@ function renderThreeFrame(
 
       updateFlashes(eng, rt, active, time, glow, pal.flare);
 
+      // Soft dark shade behind the phrase improves contrast over bright stars
+      TMP_A.copy(rt.root.position);
+      TMP_B.copy(TMP_A).sub(cam.position).normalize();
+      eng.shade.position.copy(TMP_A).addScaledVector(TMP_B, 1.25);
+      const shadeW = Math.max(2.2, rt.totalWidth * rt.root.scale.x * 1.9);
+      eng.shade.scale.set(shadeW, shadeW * 0.85, 1);
+      eng.shadeMat.opacity = 0.42;
+      eng.shade.visible = true;
+
       if (active.preset === 7) {
         updateGhosts(eng, phrases, active, time, primaryId, primary, fallback);
       } else {
@@ -2044,6 +2192,7 @@ function renderThreeFrame(
   } else {
     hideAllPhraseRuntimes();
     hideAllGhosts();
+    eng.shade.visible = false;
     applyIntroCamera(eng, time, energy, camIntensity, aspect);
   }
 
