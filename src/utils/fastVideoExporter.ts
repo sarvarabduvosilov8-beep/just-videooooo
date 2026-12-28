@@ -439,7 +439,8 @@ export async function exportVideoWithWebCodecs(
     const keyframeInterval = Math.max(30, fps * 2);
     const dt = 1 / fps;
     const camera = createCameraState();
-    const uiYieldStep = fps >= 120 ? 6 : fps >= 60 ? 4 : 3;
+    const uiYieldStep = fps >= 60 ? 3 : 2;
+    let lastReport = performance.now();
     const isCinemaTheme = project.settings.theme === 'cinema-3d';
 
     const renderWith2D = (frameTime: number, snap: boolean): void => {
@@ -522,12 +523,17 @@ export async function exportVideoWithWebCodecs(
         if (encoderError) throw encoderError;
       }
 
+      // Yield to the UI regularly so the mini-app never appears frozen
       if (i % uiYieldStep === 0 || i === totalFrames - 1) {
+        await sleep(0);
+      }
+      const nowMs = performance.now();
+      if (nowMs - lastReport > 140 || i === totalFrames - 1) {
+        lastReport = nowMs;
         const pct = 12 + Math.round(((i + 1) / totalFrames) * 85);
-        const elapsedSec = Math.max(0.1, (performance.now() - startWall) / 1000);
+        const elapsedSec = Math.max(0.1, (nowMs - startWall) / 1000);
         const speed = Math.round((i + 1) / elapsedSec);
         onProgress(pct, `Tezkor render: ${i + 1}/${totalFrames} kadr (${speed} kadr/s)`);
-        await sleep(0);
       }
     }
 

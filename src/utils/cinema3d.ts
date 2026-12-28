@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import {RenderPass} from 'three/examples/jsm/postprocessing/RenderPass.js';
 import {UnrealBloomPass} from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import {AfterimagePass} from 'three/examples/jsm/postprocessing/AfterimagePass.js';
 import {OutputPass} from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type {LyricLine, ProjectData, VisualSettings} from '../types';
 import {
@@ -582,20 +581,89 @@ interface NebulaSprite {
   warm: boolean;
 }
 
+// Pre-rendered nebula backdrops (cheap full-screen texture instead of many big additive sprites)
+const nebulaBgCache = new Map<string, THREE.CanvasTexture>();
+
+function cssRgbaFromColor(color: THREE.Color, alpha: number): string {
+  const hex = color.getHexString();
+  const num = parseInt(hex, 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+}
+
+function getNebulaBackgroundTexture(theme: CinemaColorTheme, strong: number): THREE.CanvasTexture {
+  const bucket = Math.round(strong * 10) / 10;
+  const key = `${theme}:${bucket.toFixed(1)}`;
+  const cached = nebulaBgCache.get(key);
+  if (cached) return cached;
+
+  const w = 256;
+  const h = 456;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Deep space base
+    const base = ctx.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.82);
+    base.addColorStop(0, '#120a30');
+    base.addColorStop(0.5, '#070318');
+    base.addColorStop(1, '#020106');
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, w, h);
+
+    const pal = getPalette(theme, bucket);
+    const spots: Array<[number, number, number, number, boolean]> = [
+      [0.22, 0.24, 0.42, 0.75, false],
+      [0.78, 0.3, 0.38, 0.7, true],
+      [0.26, 0.72, 0.36, 0.6, true],
+      [0.76, 0.7, 0.34, 0.66, false],
+      [0.5, 0.48, 0.5, 0.55, false],
+    ];
+    ctx.globalCompositeOperation = 'lighter';
+    for (const [px, py, pr, alpha, warm] of spots) {
+      const cx = px * w;
+      const cy = py * h;
+      const r = pr * w;
+      const c = warm ? pal.nebulaB : pal.nebulaA;
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+      g.addColorStop(0, cssRgbaFromColor(c, alpha));
+      g.addColorStop(0.5, cssRgbaFromColor(c, alpha * 0.35));
+      g.addColorStop(1, cssRgbaFromColor(c, 0));
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  nebulaBgCache.set(key, tex);
+  // Keep only a few cached palette variants
+  while (nebulaBgCache.size > 5) {
+    const oldestKey = nebulaBgCache.keys().next().value as string | undefined;
+    if (!oldestKey || oldestKey === key) break;
+    const old = nebulaBgCache.get(oldestKey);
+    nebulaBgCache.delete(oldestKey);
+    old?.dispose();
+  }
+  return tex;
+}
+
 interface CinemaEngine {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   composer: EffectComposer | null;
   bloom: UnrealBloomPass | null;
-  afterimage: AfterimagePass | null;
   width: number;
   height: number;
   starLayers: StarLayer[];
   dust: THREE.Points;
   dustMat: THREE.PointsMaterial;
   dustMax: number;
-  nebula: NebulaSprite[];
   floor: THREE.Mesh;
   floorMat: THREE.MeshStandardMaterial;
   hemi: THREE.HemisphereLight;
@@ -604,11 +672,10 @@ interface CinemaEngine {
   rimMagenta: THREE.PointLight;
   rimWarm: THREE.PointLight;
   glowTex: THREE.Texture;
-  glowMaterials: THREE.SpriteMaterial[];
   flashes: THREE.Sprite[];
   flashMats: THREE.SpriteMaterial[];
   vignette: THREE.Mesh;
-  envRT: THREE.WebGLRenderTarget | null;
+  bgKey: string;
   activeStrong: number;
 }
 
@@ -743,44 +810,14 @@ function ensureEngine(): CinemaEngine | null {
     vignette.frustumCulled = false;
     camera.add(vignette);
 
-    let envRT: THREE.WebGLRenderTarget | null = null;
-    try {
-      // Small procedural studio scene -> environment map for subtle reflections on faces/floor
-      const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color(0x0a0718);
-      const envBox = new THREE.BoxGeometry(1, 1, 1);
-      const envLights: Array<[number, [number, number, number], [number, number, number]]> = [
-        [0xa8f2ee, [-4, 1, -3], [5, 3, 1]],
-        [0xffc2ef, [4, 0, -3], [5, 3, 1]],
-        [0xfff4e2, [0, 5, 3], [6, 2, 1]],
-        [0x9c90ff, [0, -5, 0], [8, 1, 8]],
-      ];
-      for (const [color, pos, scale] of envLights) {
-        const panel = new THREE.Mesh(
-          envBox,
-          new THREE.MeshBasicMaterial({color})
-        );
-        panel.position.set(pos[0], pos[1], pos[2]);
-        panel.scale.set(scale[0], scale[1], scale[2]);
-        envScene.add(panel);
-      }
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      envRT = pmrem.fromScene(envScene, 0.04);
-      scene.environment = envRT.texture;
-      pmrem.dispose();
-      envBox.dispose();
-    } catch {
-      envRT = null;
-    }
-
     const glowTex = makeGlowTexture(0.22);
 
     // Three parallax star layers (seeded, deterministic)
     const starLayers: StarLayer[] = [];
     const layerConfigs = [
-      {count: 940, size: 0.26, opacity: 0.95, spread: 24, zNear: -86, zFar: -22, speed: 0.004},
-      {count: 540, size: 0.36, opacity: 1, spread: 17, zNear: -42, zFar: -8, speed: 0.009},
-      {count: 230, size: 0.52, opacity: 1, spread: 11, zNear: -11, zFar: 5, speed: 0.016},
+      {count: 720, size: 0.28, opacity: 0.95, spread: 23, zNear: -86, zFar: -22, speed: 0.004},
+      {count: 380, size: 0.38, opacity: 1, spread: 16, zNear: -42, zFar: -8, speed: 0.009},
+      {count: 160, size: 0.52, opacity: 1, spread: 11, zNear: -11, zFar: 5, speed: 0.016},
     ];
     layerConfigs.forEach((cfg, layerIdx) => {
       const rand = mulberry32(1337 + layerIdx * 977);
@@ -821,7 +858,7 @@ function ensureEngine(): CinemaEngine | null {
     });
 
     // Fine drifting dust near the camera
-    const dustMax = 220;
+    const dustMax = 140;
     const dustPositions = new Float32Array(dustMax * 3);
     const dustRand = mulberry32(4242);
     for (let i = 0; i < dustMax; i += 1) {
@@ -846,55 +883,12 @@ function ensureEngine(): CinemaEngine | null {
     dust.frustumCulled = false;
     scene.add(dust);
 
-    // Nebula fog sprites (deep background) — spread deliberately across the frame
-    const nebula: NebulaSprite[] = [];
-    const nebRand = mulberry32(9001);
-    const nebTexA = makeNebulaTexture(101);
-    const nebTexB = makeNebulaTexture(202);
-    const nebulaSpots: Array<{x: number; y: number; z: number; scale: number; warm: boolean}> = [
-      {x: -4.8, y: 4.2, z: -22, scale: 20, warm: false},
-      {x: 4.6, y: 3.4, z: -24, scale: 22, warm: true},
-      {x: -4.2, y: -4.4, z: -20, scale: 21, warm: true},
-      {x: 4.4, y: -4.0, z: -26, scale: 23, warm: false},
-      {x: 0.2, y: 6.2, z: -32, scale: 27, warm: false},
-      {x: -0.6, y: -5.8, z: -30, scale: 25, warm: true},
-      {x: 0, y: 0.3, z: -38, scale: 34, warm: false},
-    ];
-    for (let i = 0; i < nebulaSpots.length; i += 1) {
-      const spot = nebulaSpots[i];
-      const material = new THREE.SpriteMaterial({
-        map: spot.warm ? nebTexB : nebTexA,
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.18,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      material.fog = false;
-      const sprite = new THREE.Sprite(material);
-      sprite.position.set(spot.x, spot.y, spot.z);
-      sprite.scale.set(spot.scale, spot.scale, 1);
-      sprite.renderOrder = 1;
-      scene.add(sprite);
-      nebula.push({
-        sprite,
-        material,
-        baseX: spot.x,
-        baseY: spot.y,
-        baseZ: spot.z,
-        scale: spot.scale,
-        phase: nebRand() * Math.PI * 2,
-        warm: spot.warm,
-      });
-    }
-
     // Reflective floor (shown only in some camera presets)
     const floorGeo = new THREE.PlaneGeometry(90, 90);
     const floorMat = new THREE.MeshStandardMaterial({
       color: 0x010206,
       roughness: 0.62,
       metalness: 0.4,
-      envMapIntensity: 0.08,
       transparent: true,
       opacity: 0,
     });
@@ -943,19 +937,15 @@ function ensureEngine(): CinemaEngine | null {
 
     let composer: EffectComposer | null = null;
     let bloom: UnrealBloomPass | null = null;
-    let afterimage: AfterimagePass | null = null;
     try {
       composer = new EffectComposer(renderer);
       composer.addPass(new RenderPass(scene, camera));
-      bloom = new UnrealBloomPass(new THREE.Vector2(8, 8), 0.55, 0.62, 0.78);
+      bloom = new UnrealBloomPass(new THREE.Vector2(8, 8), 0.42, 0.55, 0.86);
       composer.addPass(bloom);
-      afterimage = new AfterimagePass(0.62);
-      composer.addPass(afterimage);
       composer.addPass(new OutputPass());
     } catch {
       composer = null;
       bloom = null;
-      afterimage = null;
     }
 
     engine = {
@@ -964,14 +954,12 @@ function ensureEngine(): CinemaEngine | null {
       camera,
       composer,
       bloom,
-      afterimage,
       width: 0,
       height: 0,
       starLayers,
       dust,
       dustMat,
       dustMax,
-      nebula,
       floor,
       floorMat,
       hemi,
@@ -980,11 +968,10 @@ function ensureEngine(): CinemaEngine | null {
       rimMagenta,
       rimWarm,
       glowTex,
-      glowMaterials: [],
       flashes,
       flashMats,
       vignette,
-      envRT,
+      bgKey: '',
       activeStrong: 0.3,
     };
     setCinemaSideColors(getPalette('energy', 0.3).sideA, getPalette('energy', 0.3).sideB);
@@ -1012,6 +999,8 @@ interface PhraseRuntime {
   root: THREE.Group;
   words: RuntimeWord[];
   totalWidth: number;
+  layoutScale: number;
+  halfHeight: number;
   burst: THREE.Points | null;
   burstMat: THREE.PointsMaterial | null;
   burstBase: Float32Array | null;
@@ -1060,7 +1049,6 @@ function getPhraseRuntime(
 
   const root = new THREE.Group();
   const words: RuntimeWord[] = [];
-  let totalWidth = 0;
   const gap = 0.36;
 
   for (let i = 0; i < phrase.words.length; i += 1) {
@@ -1076,22 +1064,34 @@ function getPhraseRuntime(
     });
     obj.group.userData.wordIndex = i;
     root.add(obj.group);
-    const effectiveWidth = obj.width * (w.key ? 1.16 : 1);
-    totalWidth += effectiveWidth + (words.length > 1 ? gap : 0);
   }
 
   if (words.length === 0) {
     return null;
   }
 
+  // Normalize the phrase to a readable base width so words stay legible from
+  // the very first animation frame (per-frame safe-zone fitting refines it later).
+  let rawWidth = 0;
+  let maxHeight = 0;
+  for (const wr of words) {
+    rawWidth += wr.obj.width * (wr.word.key ? 1.16 : 1);
+    maxHeight = Math.max(maxHeight, wr.obj.height);
+  }
+  rawWidth += gap * Math.max(0, words.length - 1);
+  // Normalize every phrase to roughly the same readable width (~70% of frame)
+  // so words are legible from the first animation frame on every camera preset.
+  const layoutScale = clamp(2.05 / Math.max(0.2, rawWidth), 0.14, 2.0);
+  const totalWidth = rawWidth * layoutScale;
+  const halfHeight = Math.max(0.16, (maxHeight * layoutScale) / 2 + 0.12);
+
   // Center layout: x positions relative to phrase center (key words are 16% larger)
   let cursor = -totalWidth / 2;
-  for (let i = 0; i < words.length; i += 1) {
-    const wr = words[i];
-    const effectiveWidth = wr.obj.width * (wr.word.key ? 1.16 : 1);
+  for (const wr of words) {
+    const effectiveWidth = wr.obj.width * (wr.word.key ? 1.16 : 1) * layoutScale;
     wr.baseX = cursor + effectiveWidth / 2;
     wr.obj.group.position.set(wr.baseX, 0, 0);
-    cursor += effectiveWidth + gap;
+    cursor += effectiveWidth + gap * layoutScale;
   }
 
   // Shatter particle system (reused when a word exits with particle shatter)
@@ -1102,7 +1102,7 @@ function getPhraseRuntime(
   const halfW = Math.max(0.4, totalWidth / 2);
   for (let i = 0; i < burstCount; i += 1) {
     const bx = (rand() - 0.5) * halfW * 2;
-    const by = (rand() - 0.5) * 0.85;
+    const by = (rand() - 0.5) * Math.max(0.3, halfHeight * 1.6);
     const bz = (rand() - 0.5) * 0.3;
     burstBase[i * 3] = bx;
     burstBase[i * 3 + 1] = by;
@@ -1139,6 +1139,8 @@ function getPhraseRuntime(
     root,
     words,
     totalWidth,
+    layoutScale,
+    halfHeight,
     burst,
     burstMat,
     burstBase,
@@ -1392,24 +1394,24 @@ function applyPhraseCamera(
       break;
     }
     case 5: {
-      // Fly-through a letter into the next phrase
-      const drift = 2.0 * easeOutCubic(pLocal);
-      const rush = 5.6 * easeInCubic(clamp01((pLocal - 0.52) / 0.48));
-      pz = 5.1 - drift - rush;
-      px = side * 0.4 * Math.sin(pLocal * Math.PI);
-      py = 0.12 + 0.1 * Math.sin(time * 1.2);
-      targetZ = -8.5 * smoothstep(0.55, 1, pLocal);
+      // Fly-through a letter: push into the word without losing it from view
+      const drift = 1.5 * easeOutCubic(pLocal);
+      const rush = 2.1 * easeInCubic(clamp01((pLocal - 0.45) / 0.55));
+      pz = 5.4 - drift - rush;
+      px = side * 0.32 * Math.sin(pLocal * Math.PI);
+      py = 0.12 + 0.08 * Math.sin(time * 1.2);
+      targetZ = -2.8 * smoothstep(0.72, 1, pLocal);
       break;
     }
     case 6: {
-      // Dutch angle with a whip pan
+      // Dutch angle with a gentle whip pan
       const whip = smoothPulse(pLocal, 0.58, 0.82);
-      const a = 0.2 * side + whip * 1.25 * side - 0.3 * side * pE;
+      const a = 0.18 * side + whip * 0.5 * side - 0.22 * side * pE;
       const d = 6.9;
       px = Math.sin(a) * d;
-      py = 0.25 + 0.15 * Math.sin(time * 0.9 + seed);
+      py = 0.25 + 0.12 * Math.sin(time * 0.9 + seed);
       pz = Math.cos(a) * d;
-      roll = side * (0.26 + 0.18 * whip);
+      roll = side * (0.15 + 0.08 * whip);
       floor = 0.7;
       break;
     }
@@ -1426,10 +1428,10 @@ function applyPhraseCamera(
   }
 
   // Handheld motion (scaled by camera intensity and energy)
-  const hand = intensity * (0.45 + 0.35 * energy.energy);
-  px += (Math.sin(time * 2.1 + seed * 9) * 0.07 + Math.sin(time * 3.7 + seed * 5) * 0.03) * hand;
-  py += (Math.cos(time * 1.9 + seed * 7) * 0.055 + Math.sin(time * 4.1 + seed) * 0.02) * hand;
-  pz += Math.sin(time * 1.3 + seed * 3) * 0.06 * hand;
+  const hand = intensity * (0.35 + 0.25 * energy.energy);
+  px += (Math.sin(time * 2.1 + seed * 9) * 0.05 + Math.sin(time * 3.7 + seed * 5) * 0.02) * hand;
+  py += (Math.cos(time * 1.9 + seed * 7) * 0.04 + Math.sin(time * 4.1 + seed) * 0.015) * hand;
+  pz += Math.sin(time * 1.3 + seed * 3) * 0.04 * hand;
 
   // Short camera shake when a key word hits
   let hit = 0;
@@ -1440,10 +1442,10 @@ function applyPhraseCamera(
   }
   if (hit > 0) {
     const f = Math.floor(time * 60);
-    const amp = hit * intensity * 0.16;
+    const amp = hit * intensity * 0.09;
     px += (hash01(f * 1.7 + seed) - 0.5) * 2 * amp;
     py += (hash01(f * 2.9 + seed * 3 + 5) - 0.5) * 2 * amp;
-    roll += (hash01(f * 3.3 + seed * 5 + 9) - 0.5) * 0.07 * hit * intensity;
+    roll += (hash01(f * 3.3 + seed * 5 + 9) - 0.5) * 0.04 * hit * intensity;
   }
 
   cam.position.set(px, py, pz);
@@ -1519,7 +1521,7 @@ function updatePhraseWords(
   strong: number,
   particleAmount: number
 ): void {
-  const enterDur = 0.52 - 0.15 * strong;
+  const enterDur = 0.4 - 0.08 * strong;
   const outDur = phrase.outDur * (1 - 0.22 * strong);
 
   let burstActive = false;
@@ -1528,7 +1530,7 @@ function updatePhraseWords(
     const wr = rt.words[wi];
     const word = wr.word;
     const g = wr.obj.group;
-    const baseScale = wr.obj.baseScale;
+    const baseScale = wr.obj.baseScale * rt.layoutScale;
     const keyScale = word.key ? 1.16 : 1;
 
     // Reset transforms every frame (all animation is derived from time, no hidden state)
@@ -1582,63 +1584,63 @@ function updatePhraseWords(
     if (enterT < 1) {
       const e = easeOutCubic(enterT);
       if (inType === 0) {
-        // Fly from depth
-        g.position.z = -5.6 * (1 - e);
-        g.rotation.y = 0.95 * (1 - e);
-        g.rotation.x = -0.35 * (1 - e);
-        g.scale.setScalar(baseScale * keyScale * (0.55 + 0.45 * e));
+        // Fly from depth (short travel: the word is readable from frame one)
+        g.position.z = -2.0 * (1 - e);
+        g.rotation.y = 0.45 * (1 - e);
+        g.rotation.x = -0.16 * (1 - e);
+        g.scale.setScalar(baseScale * keyScale * (0.84 + 0.16 * e));
       } else if (inType === 1) {
-        // Y-axis flip
-        g.rotation.y = Math.PI * (1 - e);
-        g.scale.setScalar(baseScale * keyScale * (0.86 + 0.14 * e));
+        // Y-axis flip (kept under 80° so letters never turn unreadable)
+        g.rotation.y = -1.35 * (1 - e);
+        g.scale.setScalar(baseScale * keyScale * (0.9 + 0.1 * e));
       } else if (inType === 2) {
-        // Bounce drop
+        // Bounce drop (gentle drop, stays inside the safe zone)
         const bounce = 1 - easeOutBounce(enterT);
         const squash = Math.sin(Math.min(1, enterT * 1.35) * Math.PI);
-        g.position.y = bounce * 2.7;
-        g.rotation.x = -0.45 * (1 - e);
+        g.position.y = bounce * 0.9;
+        g.rotation.x = -0.2 * (1 - e);
         g.scale.set(
-          baseScale * keyScale * (1 + 0.07 * squash),
-          baseScale * keyScale * (1 - 0.15 * squash),
+          baseScale * keyScale * (1 + 0.05 * squash),
+          baseScale * keyScale * (1 - 0.1 * squash),
           baseScale * keyScale
         );
       } else if (inType === 3) {
-        // Letter-by-letter assembly
+        // Letter-by-letter assembly (letters snap together quickly, always legible)
         for (let li = 0; li < wr.obj.letters.length; li += 1) {
           const lt = wr.obj.letters[li];
-          const ls = clamp01((time - word.start - li * 0.028) / 0.3);
+          const ls = clamp01((time - word.start - li * 0.022) / 0.26);
           const le = easeOutCubic(ls);
           const s1 = lt.seed;
           lt.mesh.position.set(
-            lt.baseX + (hash01(s1 * 9.1) - 0.5) * 1.5 * (1 - le),
-            lt.baseY + (hash01(s1 * 5.3 + 2) - 0.5) * 1.5 * (1 - le),
-            -0.9 * (1 - le)
+            lt.baseX + (hash01(s1 * 9.1) - 0.5) * 5 * (1 - le),
+            lt.baseY + (hash01(s1 * 5.3 + 2) - 0.5) * 5 * (1 - le),
+            -0.6 * (1 - le)
           );
           lt.mesh.rotation.set(
-            (hash01(s1 + 3) - 0.5) * 1.9 * (1 - le),
-            (hash01(s1 + 5) - 0.5) * 1.9 * (1 - le),
-            (hash01(s1 + 7) - 0.5) * 1.7 * (1 - le)
+            (hash01(s1 + 3) - 0.5) * 0.7 * (1 - le),
+            (hash01(s1 + 5) - 0.5) * 0.7 * (1 - le),
+            (hash01(s1 + 7) - 0.5) * 0.6 * (1 - le)
           );
-          lt.mesh.scale.setScalar(0.35 + 0.65 * le);
+          lt.mesh.scale.setScalar(0.72 + 0.28 * le);
         }
         g.scale.setScalar(baseScale * keyScale);
       } else {
-        // Slide from behind the camera
+        // Slide from behind the camera (starts in front, off to one side)
         const side = hash01(phrase.seed * 3 + wi) > 0.5 ? 1 : -1;
-        g.position.set(wr.baseX + side * 2.3 * (1 - e), 0.16 * (1 - e), 5.4 * (1 - e));
-        g.rotation.y = side * 0.62 * (1 - e);
-        g.scale.setScalar(baseScale * keyScale * (0.9 + 0.1 * e));
+        g.position.set(wr.baseX + side * 1.1 * (1 - e), 0.12 * (1 - e), 1.4 * (1 - e));
+        g.rotation.y = side * 0.3 * (1 - e);
+        g.scale.setScalar(baseScale * keyScale * (0.92 + 0.08 * e));
       }
       continue;
     }
 
-    // Hold: gentle float + breathing scale (plus a tiny beat pulse on strong sections)
-    const floatY = Math.sin(time * 1.35 + wr.seed * 6.28) * 0.055;
-    const breathe = 1 + 0.02 * Math.sin(time * 1.9 + wr.seed * 4.1);
-    const beatPulse = 0.014 * strong * (0.5 + 0.5 * Math.sin(time * Math.PI * 2 * 1.8));
+    // Hold: gentle float + breathing scale (very small tilt keeps faces readable)
+    const floatY = Math.sin(time * 1.35 + wr.seed * 6.28) * 0.04;
+    const breathe = 1 + 0.014 * Math.sin(time * 1.9 + wr.seed * 4.1);
+    const beatPulse = 0.012 * strong * (0.5 + 0.5 * Math.sin(time * Math.PI * 2 * 1.8));
     g.position.y = floatY;
-    g.rotation.y = Math.sin(time * 0.85 + wr.seed * 5.1) * 0.06;
-    g.rotation.x = Math.sin(time * 0.7 + wr.seed * 7.3) * 0.035;
+    g.rotation.y = Math.sin(time * 0.85 + wr.seed * 5.1) * 0.035;
+    g.rotation.x = Math.sin(time * 0.7 + wr.seed * 7.3) * 0.02;
     g.scale.setScalar(baseScale * keyScale * breathe * (1 + beatPulse));
   }
 
@@ -1672,11 +1674,10 @@ function updatePhraseWords(
   }
 }
 
-function shouldFitSafeZone(phrase: CinemaPhrase, time: number, pLocal: number): boolean {
-  if (time < phrase.start + 0.55 || time >= phrase.outStart) return false;
-  if (phrase.preset === 5 && pLocal > 0.68) return false;
-  if (phrase.preset === 6 && pLocal > 0.54 && pLocal < 0.86) return false;
-  return true;
+function shouldFitSafeZone(phrase: CinemaPhrase, time: number): boolean {
+  // Fit from the first frame of the phrase through the hold, so words never
+  // appear clipped or tiny during the entrance animation.
+  return time >= phrase.start - 0.06 && time < phrase.outStart;
 }
 
 const CORNERS: THREE.Vector3[] = Array.from({length: 8}, () => new THREE.Vector3());
@@ -1685,9 +1686,9 @@ function projectRuntimeBox(
   rt: PhraseRuntime,
   cam: THREE.PerspectiveCamera
 ): {minX: number; maxX: number; minY: number; maxY: number} {
-  const halfW = Math.max(0.3, rt.totalWidth / 2 + 0.08);
-  const halfH = 0.65;
-  const halfD = 0.28;
+  const halfW = Math.max(0.25, rt.totalWidth / 2 + 0.08);
+  const halfH = Math.max(0.18, rt.halfHeight);
+  const halfD = 0.24;
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -1728,23 +1729,14 @@ function fitPhraseToSafeZone(eng: CinemaEngine, rt: PhraseRuntime, aspect: numbe
   const w = box.maxX - box.minX;
   const h = box.maxY - box.minY;
 
-  // Auto-scale: fill the safe zone — short words become big and cinematic,
-  // long phrases shrink automatically so every letter stays inside the frame.
-  let factor = Math.min((safeW * 0.92) / Math.max(1e-4, w), (safeH * 0.58) / Math.max(1e-4, h));
-  factor = clamp(factor, 0.18, 2.6);
-  if (Math.abs(factor - 1) > 0.012) {
-    root.scale.multiplyScalar(factor);
-    root.updateMatrixWorld(true);
-    box = projectRuntimeBox(rt, cam);
-  }
-
-  // Safety pass: never exceed the safe rect after perspective changes
-  const w2 = box.maxX - box.minX;
-  const h2 = box.maxY - box.minY;
-  if (w2 > safeW || h2 > safeH) {
-    const shrink = Math.min(safeW / Math.max(1e-4, w2), safeH / Math.max(1e-4, h2)) * 0.98;
-    if (shrink < 0.998) {
-      root.scale.multiplyScalar(clamp(shrink, 0.1, 1));
+  // Safety pass: shrink only when the phrase would overflow the safe rect, so
+  // camera moves (dolly / orbit / side view) still read naturally while the
+  // text always stays fully on screen and readable.
+  if (w > safeW || h > safeH) {
+    let factor = Math.min(safeW / Math.max(1e-4, w), safeH / Math.max(1e-4, h)) * 0.97;
+    factor = clamp(factor, 0.2, 1);
+    if (factor < 0.998) {
+      root.scale.multiplyScalar(factor);
       root.updateMatrixWorld(true);
       box = projectRuntimeBox(rt, cam);
     }
@@ -1795,7 +1787,7 @@ function updateFlashes(
     const sprite = eng.flashes[used];
     const mat = eng.flashMats[used];
     // Positioned slightly behind the letters so the flash never covers them
-    TMP_A.set(wr.baseX, 0, -0.75 * CINEMA_GLYPH_SCALE * 100);
+    TMP_A.set(wr.baseX, 0, -0.55);
     TMP_B.copy(TMP_A).applyMatrix4(rt.root.matrixWorld);
     sprite.position.copy(TMP_B);
     const size = 1.5 + p * 2.6;
@@ -1818,7 +1810,8 @@ function updateEnvironment(
   particles: number,
   glow: number,
   strong: number,
-  preview: boolean
+  preview: boolean,
+  theme: CinemaColorTheme
 ): void {
   const factor = particles * (preview ? 0.7 : 1) * (0.55 + 0.45 * strong);
 
@@ -1840,49 +1833,36 @@ function updateEnvironment(
     Math.min(eng.dustMax, Math.max(20, Math.floor(eng.dustMax * clamp(particles, 0.1, 1))))
   );
 
-  for (const neb of eng.nebula) {
-    const drift = Math.sin(time * 0.06 + neb.phase) * 1.6;
-    neb.sprite.position.set(
-      neb.baseX + drift,
-      neb.baseY + Math.cos(time * 0.05 + neb.phase) * 1.1,
-      neb.baseZ
-    );
-    const pulse = 1 + 0.06 * Math.sin(time * 0.35 + neb.phase);
-    neb.sprite.scale.set(neb.scale * pulse, neb.scale * pulse, 1);
-    neb.material.color.copy(neb.warm ? pal.nebulaB : pal.nebulaA);
-    neb.material.opacity = clamp01((0.72 + 0.2 * glow) * (0.8 + 0.3 * strong));
-  }
-
   // Lights driven by glow strength and energy
-  eng.hemi.intensity = 0.36 + glow * 0.3;
-  eng.keyLight.intensity = 1.2 + glow * 0.95 + strong * 0.35;
+  eng.hemi.intensity = 0.5 + glow * 0.25;
+  eng.keyLight.intensity = 1.6 + glow * 0.8 + strong * 0.3;
   eng.rimCyan.color.copy(pal.rimA);
   eng.rimMagenta.color.copy(pal.rimB);
-  eng.rimCyan.intensity = 1.8 + glow * 3.2 + strong * 1.2;
-  eng.rimMagenta.intensity = 1.8 + glow * 3.2 + strong * 1.2;
+  eng.rimCyan.intensity = 1.5 + glow * 2.4 + strong * 0.8;
+  eng.rimMagenta.intensity = 1.5 + glow * 2.4 + strong * 0.8;
   eng.rimCyan.position.set(
     Math.sin(time * 0.4 + 1) * 4.4,
-    -1.2 + Math.sin(time * 0.5) * 0.4,
+    -1.2 + Math.sin(time * 0.5) * 0.3,
     -2.4
   );
   eng.rimMagenta.position.set(
     Math.sin(time * 0.4 + 3.4) * 4.4,
-    1.0 + Math.cos(time * 0.45) * 0.4,
+    1.0 + Math.cos(time * 0.45) * 0.3,
     -2.4
   );
-  eng.rimWarm.intensity = 0.6 + strong * 2.2 * glow;
+  eng.rimWarm.intensity = 0.5 + strong * 1.6 * glow;
   eng.rimWarm.color.copy(pal.rimB);
 
   eng.floorMat.color.copy(pal.floor);
-  eng.floorMat.envMapIntensity = 0.06 + glow * 0.06;
   if (eng.scene.fog instanceof THREE.FogExp2) {
     eng.scene.fog.color.copy(pal.fog);
     eng.scene.fog.density = 0.018 + 0.01 * (1 - strong);
   }
-  if (eng.scene.background instanceof THREE.Color) {
-    eng.scene.background.copy(pal.fog).multiplyScalar(0.35);
-  } else {
-    eng.scene.background = pal.fog.clone().multiplyScalar(0.35);
+  // One pre-rendered nebula texture replaces several full-screen additive sprites
+  const bgKey = `${theme}:${Math.round(strong * 10) / 10}`;
+  if (eng.bgKey !== bgKey) {
+    eng.bgKey = bgKey;
+    eng.scene.background = getNebulaBackgroundTexture(theme, strong);
   }
 
   setCinemaSideColors(pal.sideA, pal.sideB);
@@ -1997,7 +1977,7 @@ function renderThreeFrame(
 ): void {
   const {settings: s, time, lines} = p;
   const preview = Boolean(p.preview);
-  const internalScale = preview ? 0.72 : 1;
+  const internalScale = preview ? 0.62 : 1;
   const rw = Math.max(8, Math.round(p.width * internalScale));
   const rh = Math.max(8, Math.round(p.height * internalScale));
 
@@ -2006,9 +1986,9 @@ function renderThreeFrame(
     eng.height = rh;
     eng.renderer.setSize(rw, rh, false);
     if (eng.composer) eng.composer.setSize(rw, rh);
-    // Bloom runs at half resolution: same soft glow, ~4x cheaper on phones
+    // Bloom runs at low resolution: same soft glow, much cheaper on phones
     if (eng.bloom) {
-      eng.bloom.setSize(Math.max(8, Math.round(rw * 0.5)), Math.max(8, Math.round(rh * 0.5)));
+      eng.bloom.setSize(Math.max(8, Math.round(rw * 0.35)), Math.max(8, Math.round(rh * 0.35)));
     }
   }
 
@@ -2028,7 +2008,7 @@ function renderThreeFrame(
   const strong = smoothstep(0.28, 0.72, energy.energy * 0.72 + energy.bass * 0.45 + energy.beat * 0.15);
   const pal = getPalette(theme, strong);
 
-  updateEnvironment(eng, time, energy, pal, particles, glow, strong, preview);
+  updateEnvironment(eng, time, energy, pal, particles, glow, strong, preview, theme);
 
   const phrases = buildPhrases(lines, s, p.duration);
   const active = findPhraseAt(phrases, time);
@@ -2051,9 +2031,7 @@ function renderThreeFrame(
       const camResult = applyPhraseCamera(eng, active, time, pLocal, energy, camIntensity, aspect);
       floorOpacity = camResult.floor;
 
-      if (shouldFitSafeZone(active, time, pLocal)) {
-        fitPhraseToSafeZone(eng, rt, aspect);
-      }
+      fitPhraseToSafeZone(eng, rt, aspect);
 
       updateFlashes(eng, rt, active, time, glow, pal.flare);
 
@@ -2071,19 +2049,14 @@ function renderThreeFrame(
 
   // Reflective floor toggle/fade
   eng.floor.visible = floorOpacity > 0.015;
-  eng.floorMat.opacity = clamp01(floorOpacity) * 0.55;
+  eng.floorMat.opacity = clamp01(floorOpacity) * 0.5;
   eng.floor.position.y = -2.6;
 
-  // Post-processing tuning
+  // Post-processing tuning (soft glow that never washes out the letters)
   if (eng.bloom) {
-    eng.bloom.strength = (0.34 + glow * 0.55) * (0.85 + strong * 0.38);
-    eng.bloom.radius = 0.55 + glow * 0.15;
-    eng.bloom.threshold = 0.78;
-  }
-  if (eng.afterimage) {
-    const damp = 0.6 + strong * 0.12;
-    const uniforms = (eng.afterimage as unknown as {uniforms?: {damp?: {value: number}}}).uniforms;
-    if (uniforms?.damp) uniforms.damp.value = damp;
+    eng.bloom.strength = (0.2 + glow * 0.34) * (0.85 + strong * 0.3);
+    eng.bloom.radius = 0.5;
+    eng.bloom.threshold = 0.86;
   }
 
   // Camera/root matrices needed by fit + flash placement are updated above;

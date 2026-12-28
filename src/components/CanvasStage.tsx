@@ -48,6 +48,7 @@ export function CanvasStage({
   const bgVideoRef = useRef<HTMLVideoElement | null>(bgVideoElement || null);
   const logoImageRef = useRef<HTMLImageElement | null>(logoImage);
   const snapNextRef = useRef(true);
+  const cinemaCostRef = useRef(0);
 
   projectRef.current = project;
   isPlayingRef.current = isPlaying;
@@ -73,10 +74,13 @@ export function CanvasStage({
       const canvas = canvasRef.current;
       if (canvas) {
         const activeProj = projectRef.current;
-        // 3D Cinema uses WebGL: throttle the live preview so phones stay responsive
-        if (activeProj.settings.theme === 'cinema-3d') {
-          const minInterval = isPlayingRef.current ? 34 : 240;
-          if (now - lastCinemaDraw < minInterval) {
+        const isCinema = activeProj.settings.theme === 'cinema-3d';
+        // 3D Cinema uses WebGL: run at 60fps when the phone keeps up, drop to ~30fps
+        // automatically if a frame costs too much, and ease off when paused.
+        if (isCinema) {
+          const cost = cinemaCostRef.current;
+          const minInterval = isPlayingRef.current ? (cost > 19 ? 34 : 0) : 200;
+          if (minInterval > 0 && now - lastCinemaDraw < minInterval) {
             rafId = requestAnimationFrame(draw);
             return;
           }
@@ -93,6 +97,7 @@ export function CanvasStage({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const t = isPlayingRef.current ? getLiveTimeRef.current() : currentTimeRef.current;
+          const renderStart = performance.now();
           renderKineticFrame({
             ctx,
             width: canvas.width,
@@ -110,6 +115,9 @@ export function CanvasStage({
             logoImage: logoImageRef.current,
             preview: true,
           });
+          if (isCinema) {
+            cinemaCostRef.current = performance.now() - renderStart;
+          }
           snapNextRef.current = false;
         }
       }
