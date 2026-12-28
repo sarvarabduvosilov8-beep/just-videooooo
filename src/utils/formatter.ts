@@ -43,6 +43,12 @@ export const DEFAULT_SETTINGS: VisualSettings = {
   useAiImages: true,
   codeLang: 'js',
   exportQuality: '1080p',
+  cinemaTheme: 'energy',
+  cinemaFont: 'montserrat',
+  cinemaCameraIntensity: 0.6,
+  cinemaParticleAmount: 0.6,
+  cinemaGlow: 0.65,
+  cinemaKeyWords: [],
 };
 
 const ACCENT_WORDS = new Set([

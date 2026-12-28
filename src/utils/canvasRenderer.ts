@@ -1,4 +1,5 @@
 import type {AspectRatio, LyricLine, TokenRole, VisualSettings} from '../types';
+import {renderCinemaFrame} from './cinema3d';
 import {buildRenderPieces, type RenderPiece} from './formatter';
 import {isCodeTemplateTheme, renderCodeTemplateFrame} from './templateRenderer';
 
@@ -436,10 +437,31 @@ export interface RenderFrameParams {
   bgVideo?: HTMLVideoElement | null;
   logoImage?: HTMLImageElement | null;
   gallery?: HTMLImageElement[] | null;
+  /** True for the on-device studio preview (lighter internal resolution) */
+  preview?: boolean;
 }
 
 export function renderKineticFrame(params: RenderFrameParams): void {
   const {ctx, width, height, time, dt, fileName, lines, settings, camera, snapCamera, bgImage, bgVideo, logoImage, gallery} = params;
+  if (settings.theme === 'cinema-3d') {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none';
+    renderCinemaFrame({
+      ctx,
+      width,
+      height,
+      time,
+      duration: params.duration,
+      lines,
+      settings,
+      preview: Boolean(params.preview),
+    });
+    ctx.restore();
+    return;
+  }
   if (isCodeTemplateTheme(settings.theme)) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);

@@ -1,6 +1,7 @@
 import {useEffect, useRef} from 'react';
 import type {TemplateMode, ThemeMode, VisualSettings} from '../types';
 import {createCameraState, renderKineticFrame} from '../utils/canvasRenderer';
+import {warmCinemaFont} from '../utils/cinema3d';
 import {DEFAULT_SETTINGS, makeId} from '../utils/formatter';
 
 interface TemplateThumbProps {
@@ -22,8 +23,10 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const rawLine =
-      theme === 'cosmic-3d'
+    const isCinema = theme === 'cinema-3d';
+    const rawLine = isCinema
+      ? '3D CINEMA'
+      : theme === 'cosmic-3d'
         ? 'SIN GOLD EMPTY AROUND TO ME'
         : theme === 'kod-sher'
           ? mode === 'fast'
@@ -34,7 +37,11 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
             : 'while (i.holdOn) { ... }';
 
     const lineKind =
-      theme === 'cosmic-3d' ? 'plain' : theme === 'kod-sher' && mode !== 'fast' ? 'comment' : 'code';
+      theme === 'cosmic-3d' || isCinema
+        ? 'plain'
+        : theme === 'kod-sher' && mode !== 'fast'
+          ? 'comment'
+          : 'code';
     const words = rawLine.split(' ').map((w) => w.replace(/[^\p{L}\p{N}]+/gu, '') || w);
     const isCosmic = theme === 'cosmic-3d';
     const tokenStep = isCosmic ? 0.7 : 0.25;
@@ -42,14 +49,14 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
       {
         id: makeId('thumb'),
         kind: lineKind as 'comment' | 'code' | 'plain',
-        start: 0.2,
-        end: isCosmic ? 4.6 : 3.4,
+        start: isCinema ? 0.25 : 0.2,
+        end: isCinema ? 1.8 : isCosmic ? 4.6 : 3.4,
         rawText: rawLine,
         tokens: words.map((word, idx) => ({
           id: makeId('ttok'),
           text: word,
-          start: (isCosmic ? 0.25 : 0.3) + idx * tokenStep,
-          end: (isCosmic ? 0.6 : 0.55) + idx * tokenStep,
+          start: isCinema ? (idx === 0 ? 0.25 : 0.35) : (isCosmic ? 0.25 : 0.3) + idx * tokenStep,
+          end: isCinema ? (idx === 0 ? 0.9 : 1.6) : (isCosmic ? 0.6 : 0.55) + idx * tokenStep,
           role: 'normal' as const,
         })),
       },
@@ -71,9 +78,16 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
       glitchIntensity: 0.5,
     };
 
-    const duration = mode === 'fast' ? 33 : 45;
-    const fixedTime =
-      theme === 'cosmic-3d' ? 0.68 : theme === 'kod-sher' ? (mode === 'fast' ? 1.6 : 1.8) : 1.7;
+    const duration = isCinema ? 4 : mode === 'fast' ? 33 : 45;
+    const fixedTime = isCinema
+      ? 1.05
+      : theme === 'cosmic-3d'
+        ? 0.68
+        : theme === 'kod-sher'
+          ? mode === 'fast'
+            ? 1.6
+            : 1.8
+          : 1.7;
 
     const renderAt = (time: number) => {
       try {
@@ -112,6 +126,18 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
       };
       raf = requestAnimationFrame(tick);
       return () => cancelAnimationFrame(raf);
+    }
+
+    // 3D Cinema: draw the instant 2D placeholder, then re-render in real Three.js once fonts load
+    if (isCinema) {
+      renderAt(fixedTime);
+      let alive = true;
+      void warmCinemaFont(settings.cinemaFont).then(() => {
+        if (alive) renderAt(fixedTime);
+      });
+      return () => {
+        alive = false;
+      };
     }
 
     renderAt(fixedTime);

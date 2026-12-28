@@ -6,7 +6,8 @@ export type ThemeMode =
   | 'editor'
   | 'neon-terminal'
   | 'real-code'
-  | 'cosmic-3d';
+  | 'cosmic-3d'
+  | 'cinema-3d';
 
 export type TemplateMode = 'slow' | 'fast';
 
@@ -77,6 +78,13 @@ export interface VisualSettings {
   codeLang: 'js' | 'py';
   /** Export quality chosen in the studio (720p or 1080p) */
   exportQuality: '720p' | '1080p';
+  /** «3D Cinema» controls (Three.js template) */
+  cinemaTheme: 'energy' | 'neon' | 'violet' | 'gold';
+  cinemaFont: 'montserrat' | 'russo' | 'play';
+  cinemaCameraIntensity: number; // 0 to 1
+  cinemaParticleAmount: number; // 0 to 1
+  cinemaGlow: number; // 0 to 1
+  cinemaKeyWords: string[];
 }
 
 export interface ProjectData {

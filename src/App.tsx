@@ -23,6 +23,13 @@ import type {
   VisualSettings,
 } from './types';
 import {uploadTempBlobToVercel} from './utils/blobUpload';
+import {
+  CINEMA_COLOR_THEMES,
+  CINEMA_FONTS,
+  prepareCinema3D,
+  type CinemaColorTheme,
+  type CinemaFontId,
+} from './utils/cinema3d';
 import {getOrCreateClientId} from './utils/clientId';
 import {createDemoProject, DEMO_MEDIA_URL} from './utils/demoData';
 import {
@@ -56,6 +63,7 @@ import {initTelegramMiniApp, triggerHaptic} from './utils/telegram';
 const TEMPLATES: Array<{id: ThemeMode; name: string; desc: string}> = [
   {id: 'kod-sher', name: "Kod-She'r", desc: 'Qora fon · ulkan kod satrlar · glitch'},
   {id: 'cosmic-3d', name: '3D Motion', desc: "Kosmik 3D kinetik so'zlar · har kadrda yangi joy"},
+  {id: 'cinema-3d', name: '3D Cinema', desc: "Haqiqiy 3D harflar · kosmik kamera · 60fps"},
   {id: 'real-code', name: 'Real Code', desc: 'VS Code uslubida haqiqiy kod: () ; . {} //'},
   {id: 'editor', name: 'Editor', desc: '3D suzuvchi kod muharriri oynasi'},
   {id: 'neon-terminal', name: 'Neon Terminal', desc: 'CRT terminal · yashil kod buyruqlari'},
@@ -319,6 +327,22 @@ export default function App() {
       }
     }
   }, [audioUrl]);
+
+  // 3D Cinema: warm up fonts/WebGL scene and analyse the song energy for the live preview
+  useEffect(() => {
+    if (activeProject.settings.theme !== 'cinema-3d') return;
+    const url = activeProject.audioSourceType === 'demo' ? DEMO_MEDIA_URL : audioUrl || undefined;
+    void prepareCinema3D(activeProject, {audioUrl: url}).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeProject.id,
+    activeProject.settings.theme,
+    activeProject.settings.cinemaFont,
+    activeProject.audioSourceType,
+    activeProject.audioName,
+    activeProject.duration,
+    audioUrl,
+  ]);
 
   // Load background photo/video for active project
   useEffect(() => {
@@ -761,7 +785,7 @@ export default function App() {
       if (proj.audioSourceType === 'none') {
         if (preset.theme === 'kod-sher') proj.duration = preset.templateMode === 'fast' ? 33 : 45;
         else if (preset.theme === 'real-code') proj.duration = 15;
-        else if (preset.theme === 'cosmic-3d') proj.duration = 30;
+        else if (preset.theme === 'cosmic-3d' || preset.theme === 'cinema-3d') proj.duration = 30;
       }
       if (preset.hasLogo) {
         const blob = await loadAudioBlob('preset_logo');
@@ -814,7 +838,7 @@ export default function App() {
             : 45
           : theme === 'real-code'
             ? 15
-            : theme === 'cosmic-3d'
+            : theme === 'cosmic-3d' || theme === 'cinema-3d'
               ? 30
               : prev.duration
         : prev.duration;
@@ -936,6 +960,18 @@ export default function App() {
   const hasAudio = activeProject.audioSourceType !== 'none';
   const isKodSher = settings.theme === 'kod-sher';
   const isRealCode = settings.theme === 'real-code';
+  const isCinema = settings.theme === 'cinema-3d';
+  const cinemaKeyWords = settings.cinemaKeyWords || [];
+  const cinemaWordCandidates = isCinema
+    ? Array.from(
+        new Set(
+          activeProject.lines
+            .flatMap((line) => line.tokens || [])
+            .map((tk) => (tk.text || '').trim().toLowerCase())
+            .filter((word) => word.replace(/[^\p{L}\p{N}]/gu, '').length >= 3)
+        )
+      ).slice(0, 24)
+    : [];
   const modeOptions: Array<{value: TemplateMode; label: string}> = [
     {value: 'slow', label: 'Sekin · 45s'},
     {value: 'fast', label: 'Tez · 33s'},
@@ -1353,26 +1389,139 @@ export default function App() {
             </div>
           )}
 
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <label className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px] text-[#D8D8E4]">
-              Asosiy rang
-              <input
-                type="color"
-                value={settings.accentColor}
-                onChange={(e) => handleUpdateSettings({accentColor: e.target.value})}
-                className="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+          {isCinema && (
+            <div className="mt-3 space-y-3 rounded-xl border border-white/10 bg-black/25 p-3">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="min-w-0 text-[10px] font-semibold text-[#D8D8E4]">
+                  Rang uslubi
+                  <select
+                    value={settings.cinemaTheme}
+                    onChange={(e) =>
+                      handleUpdateSettings({cinemaTheme: e.target.value as CinemaColorTheme})
+                    }
+                    className="glass-input mt-1 w-full rounded-lg px-2 py-2 text-[11px]"
+                  >
+                    {CINEMA_COLOR_THEMES.map((opt) => (
+                      <option key={opt.id} value={opt.id} className="bg-[#121218] text-white">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="min-w-0 text-[10px] font-semibold text-[#D8D8E4]">
+                  Shrift
+                  <select
+                    value={settings.cinemaFont}
+                    onChange={(e) =>
+                      handleUpdateSettings({cinemaFont: e.target.value as CinemaFontId})
+                    }
+                    className="glass-input mt-1 w-full rounded-lg px-2 py-2 text-[11px]"
+                  >
+                    {CINEMA_FONTS.map((font) => (
+                      <option key={font.id} value={font.id} className="bg-[#121218] text-white">
+                        {font.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <RangeSlider
+                value={settings.cinemaCameraIntensity}
+                onChange={(v) =>
+                  handleUpdateSettings({cinemaCameraIntensity: Number(v.toFixed(2))})
+                }
+                min={0}
+                max={1}
+                step={0.05}
+                label="Kamera intensivligi"
+                size="sm"
               />
-            </label>
-            <label className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px] text-[#D8D8E4]">
-              Ikkinchi rang
-              <input
-                type="color"
-                value={settings.argColor}
-                onChange={(e) => handleUpdateSettings({argColor: e.target.value})}
-                className="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+              <RangeSlider
+                value={settings.cinemaParticleAmount}
+                onChange={(v) =>
+                  handleUpdateSettings({cinemaParticleAmount: Number(v.toFixed(2))})
+                }
+                min={0}
+                max={1}
+                step={0.05}
+                label="Zarrachalar miqdori"
+                size="sm"
               />
-            </label>
-          </div>
+              <RangeSlider
+                value={settings.cinemaGlow}
+                onChange={(v) => handleUpdateSettings({cinemaGlow: Number(v.toFixed(2))})}
+                min={0}
+                max={1}
+                step={0.05}
+                label="Glow kuchi"
+                size="sm"
+              />
+
+              <div>
+                <p className="text-[10px] font-semibold text-[#D8D8E4]">
+                  Asosiy so&apos;zlar (oltin rang)
+                </p>
+                {cinemaWordCandidates.length > 0 ? (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {cinemaWordCandidates.map((word) => {
+                      const active = cinemaKeyWords.includes(word);
+                      return (
+                        <button
+                          key={word}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? cinemaKeyWords.filter((w) => w !== word)
+                              : [...cinemaKeyWords, word];
+                            handleUpdateSettings({cinemaKeyWords: next});
+                          }}
+                          className={`rounded-full border px-2 py-1 text-[10px] transition-colors ${
+                            active
+                              ? 'border-[#ffc24a] bg-[#ffc24a]/20 text-[#ffe0a0]'
+                              : 'border-white/15 bg-white/[0.04] text-[#A2A2B4]'
+                          }`}
+                        >
+                          {word}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-1 text-[10px] text-[#8f8f9c]">
+                    Matn kiritilgach so&apos;zlar shu yerda chiqadi.
+                  </p>
+                )}
+                <p className="mt-1.5 text-[9px] leading-relaxed text-[#8f8f9c]">
+                  Belgilanmasa eng muhim so&apos;zlar avtomatik oltin rangda, kattaroq va yorqin
+                  chaqnash bilan chiqadi.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!isCinema && (
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px] text-[#D8D8E4]">
+                Asosiy rang
+                <input
+                  type="color"
+                  value={settings.accentColor}
+                  onChange={(e) => handleUpdateSettings({accentColor: e.target.value})}
+                  className="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px] text-[#D8D8E4]">
+                Ikkinchi rang
+                <input
+                  type="color"
+                  value={settings.argColor}
+                  onChange={(e) => handleUpdateSettings({argColor: e.target.value})}
+                  className="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+                />
+              </label>
+            </div>
+          )}
 
           <div className="mt-3 flex items-center gap-2">
             <input
@@ -1525,7 +1674,9 @@ export default function App() {
         <section className="glass-panel rounded-2xl p-4">
           <h3 className="text-xs font-bold tracking-wide text-white">4 · Video yaratish</h3>
           <p className="mt-1 text-[10px] leading-relaxed text-[#A2A2B4]">
-            1080×1920 · 30fps · H.264 · qo&apos;shiq bilan (-14 LUFS, 1s fade out) · 50 MB gacha
+            {isCinema
+              ? "1080×1920 · 60fps · H.264 · qo'shiq bilan (-14 LUFS, 1s fade out) · 50 MB gacha"
+              : "1080×1920 · 30fps · H.264 · qo'shiq bilan (-14 LUFS, 1s fade out) · 50 MB gacha"}
           </p>
           <div className="mt-3">
             <GlassButton

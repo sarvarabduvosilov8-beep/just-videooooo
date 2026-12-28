@@ -24,6 +24,7 @@ const THEME_LABELS: Record<string, string> = {
   'neon-terminal': 'Neon Terminal',
   'real-code': 'Real Code',
   'cosmic-3d': '3D Motion',
+  'cinema-3d': '3D Cinema',
 };
 
 export function CanvasStage({
@@ -97,6 +98,7 @@ export function CanvasStage({
             bgImage: bgImageRef.current,
             bgVideo: bgVideoRef.current,
             logoImage: logoImageRef.current,
+            preview: true,
           });
           snapNextRef.current = false;
         }

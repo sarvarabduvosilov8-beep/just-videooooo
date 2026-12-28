@@ -2,6 +2,7 @@ import {ArrayBufferTarget, Muxer} from 'mp4-muxer';
 import type {ExportFps, ExportResolution, ProjectData} from '../types';
 import {masterAudioBuffer} from './audioMaster';
 import {createCameraState, renderKineticFrame} from './canvasRenderer';
+import {prepareCinema3D} from './cinema3d';
 
 export interface FastExportOptions {
   canvas: HTMLCanvasElement;
@@ -304,6 +305,15 @@ export async function exportVideoWithWebCodecs(
     throw new Error(
       'Qo\'shiqni o\'qib bo\'lmadi' + (audioDecodeError ? `: ${audioDecodeError}` : '.') + ' Boshqa formatda (MP3/M4A) yuklab ko\'ring.'
     );
+  }
+
+  // 3D Cinema needs fonts/scene ready and the song energy profile before the first frame
+  if (project.settings.theme === 'cinema-3d') {
+    try {
+      await prepareCinema3D(project, decodedAudio ? {audioBuffer: decodedAudio} : undefined);
+    } catch {
+      // renderer falls back gracefully; keep exporting
+    }
   }
 
   if (isCancelled()) return null;

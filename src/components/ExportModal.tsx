@@ -21,6 +21,7 @@ import type {
 } from '../types';
 import {uploadTempBlobToVercel} from '../utils/blobUpload';
 import {GlassButton} from '@/components/liquid-glass/glass-button';
+import {prepareCinema3D} from '../utils/cinema3d';
 import {masterAudioBuffer} from '../utils/audioMaster';
 import {getKodSherGallery} from '../utils/aiImages';
 import {saveVideoToLibrary} from '../utils/videoLibrary';
@@ -146,7 +147,7 @@ export function ExportModal({
   const [resolution, setResolution] = useState<ExportResolution>(
     project.settings.exportQuality === '720p' ? '720p' : '1080p'
   );
-  const [fps, setFps] = useState<ExportFps>(30);
+  const [fps, setFps] = useState<ExportFps>(project.settings.theme === 'cinema-3d' ? 60 : 30);
   const [isExporting, setIsExporting] = useState(false);
   const [isSendingTg, setIsSendingTg] = useState(false);
   const [tgSentOk, setTgSentOk] = useState(false);
@@ -189,9 +190,11 @@ export function ExportModal({
   useEffect(() => {
     if (open) {
       setResolution(project.settings.exportQuality === '720p' ? '720p' : '1080p');
+      // 3D Cinema is authored for 60 fps
+      if (project.settings.theme === 'cinema-3d') setFps(60);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, project.settings.exportQuality]);
+  }, [open, project.settings.exportQuality, project.settings.theme]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -328,6 +331,16 @@ export function ExportModal({
       const canvas = exportCanvasRef.current;
       if (!canvas) {
         throw new Error("Eksport ekrani tayyor emas. Qaytadan urinib ko'ring.");
+      }
+
+      // 3D Cinema: load fonts, build the WebGL scene and analyse the song energy first
+      if (project.settings.theme === 'cinema-3d') {
+        setStatusMsg('3D Cinema sahnasi tayyorlanmoqda...');
+        try {
+          await prepareCinema3D(project, {audioUrl: audioUrl || undefined});
+        } catch {
+          // renderer falls back gracefully if WebGL is unavailable
+        }
       }
 
       // Kod-She'r: generate / reuse 4 AI background images (Pollinations) before rendering
@@ -488,6 +501,13 @@ export function ExportModal({
         }
         // -14 LUFS + oxirgi 1s fade out
         masterAudioBuffer(decoded);
+        if (project.settings.theme === 'cinema-3d') {
+          try {
+            await prepareCinema3D(project, {audioBuffer: decoded});
+          } catch {
+            // keep recording with the deterministic fallback energy
+          }
+        }
         const dest = activeAudioCtx.createMediaStreamDestination();
         audioSource = activeAudioCtx.createBufferSource();
         audioSource.buffer = decoded;
