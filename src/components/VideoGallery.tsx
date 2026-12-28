@@ -43,7 +43,21 @@ export function VideoGallery({open, isAdmin, onClose, onCreateNew}: VideoGallery
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [previewMeta, setPreviewMeta] = useState<LibraryVideoMeta | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [galleryPaused, setGalleryPaused] = useState(true);
   const previewUrlRef = useRef<string | null>(null);
+  const galleryVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (!previewUrl) {
+      setGalleryPaused(true);
+      return;
+    }
+    setGalleryPaused(true);
+    const el = galleryVideoRef.current;
+    if (!el) return;
+    const p = el.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  }, [previewUrl]);
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -149,13 +163,37 @@ export function VideoGallery({open, isAdmin, onClose, onCreateNew}: VideoGallery
             <span className="min-w-0 flex-1 truncate text-sm font-bold">{previewMeta.templateLabel}</span>
           </header>
           <div className="flex min-h-0 flex-1 items-center justify-center p-3">
-            <video
-              src={previewUrl}
-              controls
-              autoPlay
-              playsInline
-              className="max-h-full max-w-full rounded-2xl bg-black object-contain"
-            />
+            <div className="relative flex max-h-full max-w-full items-center justify-center">
+              <video
+                ref={galleryVideoRef}
+                src={previewUrl}
+                controls
+                autoPlay
+                playsInline
+                onPlay={() => setGalleryPaused(false)}
+                onPause={() => setGalleryPaused(true)}
+                onEnded={() => setGalleryPaused(true)}
+                className="max-h-full max-w-full rounded-2xl bg-black object-contain"
+              />
+              {galleryPaused && (
+                <button
+                  type="button"
+                  aria-label="Ijro etish"
+                  onClick={() => {
+                    const el = galleryVideoRef.current;
+                    if (el) {
+                      const p = el.play();
+                      if (p && typeof p.catch === 'function') p.catch(() => {});
+                    }
+                  }}
+                  className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/20"
+                >
+                  <span className="glass-btn flex h-14 w-14 items-center justify-center rounded-full text-white">
+                    <Play className="h-5 w-5 translate-x-0.5" />
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="flex shrink-0 items-center justify-center gap-2 p-4">
             <GlassButton

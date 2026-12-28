@@ -441,23 +441,27 @@ export async function exportVideoWithWebCodecs(
       if (bgVideo) {
         await seekBgVideo(bgVideo, t);
       }
-      renderKineticFrame({
-        ctx,
-        width: safeW,
-        height: safeH,
-        time: t,
-        dt,
-        duration,
-        fileName: project.fileName,
-        lines: project.lines,
-        settings: project.settings,
-        camera,
-        snapCamera: i === 0,
-        bgImage,
-        bgVideo,
-        logoImage,
-        gallery,
-      });
+      try {
+        renderKineticFrame({
+          ctx,
+          width: safeW,
+          height: safeH,
+          time: t,
+          dt,
+          duration,
+          fileName: project.fileName,
+          lines: project.lines,
+          settings: project.settings,
+          camera,
+          snapCamera: i === 0,
+          bgImage,
+          bgVideo,
+          logoImage,
+          gallery,
+        });
+      } catch {
+        // one bad frame must never abort the whole export (and lose the audio track)
+      }
 
       const timestampUs = Math.round(i * frameDurationUs);
       const frame = new VideoFrame(canvas, {

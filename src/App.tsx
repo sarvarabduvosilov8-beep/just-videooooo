@@ -308,6 +308,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject.id, activeProject.audioSourceType]);
 
+  // iOS WebKit does not start loading a display:none media element — nudge it once a source is set
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (el && audioUrl) {
+      try {
+        el.load();
+      } catch {
+        // ignore
+      }
+    }
+  }, [audioUrl]);
+
   // Load background photo/video for active project
   useEffect(() => {
     let cancelled = false;
@@ -424,6 +436,11 @@ export default function App() {
         el.pause();
         setIsPlaying(false);
       } else {
+        try {
+          if (el.readyState === 0) el.load();
+        } catch {
+          // ignore
+        }
         el.play()
           .then(() => {
             setIsPlaying(true);
@@ -932,7 +949,9 @@ export default function App() {
           src={audioUrl}
           playsInline
           preload="auto"
-          className="hidden"
+          aria-hidden="true"
+          tabIndex={-1}
+          style={{position: 'fixed', left: 0, top: 0, width: '2px', height: '2px', opacity: 0, pointerEvents: 'none'}}
           onLoadedMetadata={(e) => {
             const dur = e.currentTarget.duration;
             if (Number.isFinite(dur) && dur > 0 && Math.abs(dur - activeProject.duration) > 0.5) {

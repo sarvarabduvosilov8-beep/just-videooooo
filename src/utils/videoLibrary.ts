@@ -79,10 +79,12 @@ async function makeThumbnail(blob: Blob, duration: number): Promise<string | und
       const timer = setTimeout(() => {
         URL.revokeObjectURL(url);
         finish(undefined);
-      }, 4000);
+      }, 6000);
       video.onloadeddata = () => {
         try {
-          video.currentTime = Math.min(Math.max(0.1, duration * 0.2), 0.8);
+          // Pick a frame deeper into the video so the thumbnail shows actual lyrics, not an empty intro
+          const target = Math.min(Math.max(0.5, duration * 0.3), Math.max(0.5, duration - 0.2), 10);
+          video.currentTime = Number.isFinite(target) ? target : 1;
         } catch {
           // ignore
         }

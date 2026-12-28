@@ -5,6 +5,7 @@ import {
   FileCode,
   FileText,
   Loader2,
+  Play,
   Send,
   Share2,
   Video,
@@ -156,8 +157,10 @@ export function ExportModal({
   const [completedBlob, setCompletedBlob] = useState<Blob | null>(null);
   const [completedUrl, setCompletedUrl] = useState<string | null>(null);
   const [completedName, setCompletedName] = useState<string>('');
+  const [previewPaused, setPreviewPaused] = useState(true);
 
   const exportCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const cancelRef = useRef(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -167,6 +170,19 @@ export function ExportModal({
 
   useEffect(() => {
     completedUrlRef.current = completedUrl;
+  }, [completedUrl]);
+
+  // Try to start the finished preview automatically; if iOS blocks autoplay a big play button shows
+  useEffect(() => {
+    if (!completedUrl) {
+      setPreviewPaused(true);
+      return;
+    }
+    setPreviewPaused(true);
+    const el = previewVideoRef.current;
+    if (!el) return;
+    const p = el.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
   }, [completedUrl]);
 
   // Studio "Format" quality choice applies to the export dialog every time it opens
@@ -407,23 +423,27 @@ export function ExportModal({
       }
 
       const camera = createCameraState();
-      renderKineticFrame({
-        ctx,
-        width: canvas.width,
-        height: canvas.height,
-        time: 0,
-        dt: 0.016,
-        duration: computedDuration,
-        fileName: project.fileName,
-        lines: project.lines,
-        settings: project.settings,
-        camera,
-        snapCamera: true,
-        bgImage: bgImageElement,
-        bgVideo: bgVideoElement,
-        logoImage,
-        gallery,
-      });
+      try {
+        renderKineticFrame({
+          ctx,
+          width: canvas.width,
+          height: canvas.height,
+          time: 0,
+          dt: 0.016,
+          duration: computedDuration,
+          fileName: project.fileName,
+          lines: project.lines,
+          settings: project.settings,
+          camera,
+          snapCamera: true,
+          bgImage: bgImageElement,
+          bgVideo: bgVideoElement,
+          logoImage,
+          gallery,
+        });
+      } catch {
+        // keep recording even if a frame fails
+      }
 
       // MediaRecorder fallback caps captureStream at 60fps for browser stability
       const streamFps = Math.min(60, fps);
@@ -584,23 +604,27 @@ export function ExportModal({
           const dt = Math.min(0.05, Math.max(0.001, (now - lastWall) / 1000));
           lastWall = now;
 
-          renderKineticFrame({
-            ctx,
-            width: canvas.width,
-            height: canvas.height,
-            time: elapsed,
-            dt,
-            duration: computedDuration,
-            fileName: project.fileName,
-            lines: project.lines,
-            settings: project.settings,
-            camera,
-            snapCamera: elapsed < 0.05,
-            bgImage: bgImageElement,
-            bgVideo: bgVideoElement,
-            logoImage,
-            gallery,
-          });
+          try {
+            renderKineticFrame({
+              ctx,
+              width: canvas.width,
+              height: canvas.height,
+              time: elapsed,
+              dt,
+              duration: computedDuration,
+              fileName: project.fileName,
+              lines: project.lines,
+              settings: project.settings,
+              camera,
+              snapCamera: elapsed < 0.05,
+              bgImage: bgImageElement,
+              bgVideo: bgVideoElement,
+              logoImage,
+              gallery,
+            });
+          } catch {
+            // never stop the recording loop because of one failed frame
+          }
 
           const pct = Math.min(100, Math.round((elapsed / computedDuration) * 100));
           setProgress(pct);
@@ -676,6 +700,10 @@ export function ExportModal({
 
   const handleStartVideoExport = async () => {
     setErrorMsg(null);
+    if (!audioUrl && project.audioSourceType !== 'none') {
+      setErrorMsg("Qo'shiq hali yuklanmoqda. Bir soniyadan so'ng qayta urinib ko'ring.");
+      return;
+    }
     const unlockedCtx = audioUrl ? unlockAudioContext() : null;
 
     if (quota && !quota.unlimited && quota.used >= quota.limit) {
@@ -930,12 +958,37 @@ export function ExportModal({
           {/* Playable inline preview once generated */}
           {completedUrl && !isExporting && (
             <div className="space-y-2 rounded-xl border border-white/15 bg-black/45 p-2.5">
-              <video
-                src={completedUrl}
-                controls
-                playsInline
-                className="mx-auto max-h-52 w-full rounded-lg bg-black object-contain"
-              />
+              <div className="relative">
+                <video
+                  ref={previewVideoRef}
+                  src={completedUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  onPlay={() => setPreviewPaused(false)}
+                  onPause={() => setPreviewPaused(true)}
+                  onEnded={() => setPreviewPaused(true)}
+                  className="mx-auto max-h-52 w-full rounded-lg bg-black object-contain"
+                />
+                {previewPaused && (
+                  <button
+                    type="button"
+                    aria-label="Ijro etish"
+                    onClick={() => {
+                      const el = previewVideoRef.current;
+                      if (el) {
+                        const p = el.play();
+                        if (p && typeof p.catch === 'function') p.catch(() => {});
+                      }
+                    }}
+                    className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/20"
+                  >
+                    <span className="glass-btn flex h-14 w-14 items-center justify-center rounded-full text-white">
+                      <Play className="h-5 w-5 translate-x-0.5" />
+                    </span>
+                  </button>
+                )}
+              </div>
               <div className="flex items-center justify-between px-1 text-[11px] text-[#A2A2B4] tabular-nums">
                 <span className="truncate pr-2">{completedName}</span>
                 {sizeMb && <span className="shrink-0 font-mono text-white/80">{sizeMb} MB</span>}

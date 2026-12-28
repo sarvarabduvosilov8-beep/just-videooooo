@@ -1894,6 +1894,8 @@ function drawCosmicGlow(
   ctx.drawImage(getCosmicGlowSprite(kind), cx - radius, cy - radius, radius * 2, radius * 2);
 }
 
+let cosmicBackdropCanvas: HTMLCanvasElement | null = null;
+
 function drawCosmicScene(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -1907,59 +1909,107 @@ function drawCosmicScene(
   const cx = w / 2;
   const cy = h * 0.46;
 
-  // Deep space gradient
-  const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.5, maxDim * 0.78);
-  bg.addColorStop(0, `rgba(13, 7, 38, ${(0.94 * s).toFixed(3)})`);
-  bg.addColorStop(0.5, `rgba(6, 3, 18, ${(0.9 * s).toFixed(3)})`);
-  bg.addColorStop(1, `rgba(2, 1, 6, ${(0.92 * s).toFixed(3)})`);
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, w, h);
-
-  // Bright teal and magenta light clouds, drifting and pulsing (cached glow sprites)
-  const clouds = [
-    {kind: 'teal' as CosmicGlowKind, x: 0.24 + 0.11 * Math.sin(t * 0.34), y: 0.27 + 0.08 * Math.cos(t * 0.28), rad: 0.62},
-    {kind: 'magenta' as CosmicGlowKind, x: 0.78 + 0.09 * Math.cos(t * 0.3 + 1), y: 0.33 + 0.09 * Math.sin(t * 0.32), rad: 0.58},
-    {kind: 'blue' as CosmicGlowKind, x: 0.53 + 0.12 * Math.sin(t * 0.22 + 2), y: 0.72 + 0.08 * Math.cos(t * 0.25), rad: 0.62},
-    {kind: 'warm' as CosmicGlowKind, x: 0.19 + 0.08 * Math.cos(t * 0.38 + 3), y: 0.78 + 0.05 * Math.sin(t * 0.27), rad: 0.5},
-    {kind: 'teal' as CosmicGlowKind, x: 0.74 + 0.1 * Math.sin(t * 0.26 + 4), y: 0.64 + 0.08 * Math.cos(t * 0.23), rad: 0.48},
-  ];
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (let i = 0; i < clouds.length; i += 1) {
-    const cl = clouds[i];
-    const pulse = 0.34 + 0.1 * Math.sin(t * 1.15 + i * 1.9);
-    drawCosmicGlow(ctx, cl.kind, w * cl.x, h * cl.y, maxDim * cl.rad * 0.8, pulse * s);
+  // Smooth gradients and glows (space, clouds, bursts, lens flare) are painted on a
+  // third-resolution backdrop and upscaled: much faster on phones, same soft look.
+  const bw = Math.max(96, Math.round(w / 3));
+  const bh = Math.max(160, Math.round(h / 3));
+  let backdrop = cosmicBackdropCanvas;
+  if (!backdrop) {
+    backdrop = document.createElement('canvas');
+    cosmicBackdropCanvas = backdrop;
   }
+  if (backdrop.width !== bw) backdrop.width = bw;
+  if (backdrop.height !== bh) backdrop.height = bh;
+  const bctx = backdrop.getContext('2d');
+  if (bctx) {
+    bctx.setTransform(1, 0, 0, 1, 0, 0);
+    bctx.globalAlpha = 1;
+    bctx.globalCompositeOperation = 'source-over';
+    bctx.clearRect(0, 0, bw, bh);
+    bctx.save();
+    bctx.scale(bw / w, bh / h);
 
-  // Ambient light bursts every ~1.9s
-  const burstPeriod = 1.9;
-  const burstPhase = (t % burstPeriod) / burstPeriod;
-  if (burstPhase < 0.34 && s > 0.1) {
-    const burstSeed = Math.floor(t / burstPeriod) * 7.13 + 1;
-    const bx = w * (0.16 + hash01(burstSeed) * 0.68);
-    const by = h * (0.16 + hash01(burstSeed + 2) * 0.62);
-    const br = maxDim * (0.2 + burstPhase * 1.05);
-    const a = (1 - burstPhase / 0.34) * 0.75 * s;
-    drawCosmicGlow(ctx, Math.floor(burstSeed) % 2 === 0 ? 'teal' : 'magenta', bx, by, br, a);
-  }
+    // Deep space gradient
+    const bg = bctx.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.5, maxDim * 0.78);
+    bg.addColorStop(0, `rgba(13, 7, 38, ${(0.94 * s).toFixed(3)})`);
+    bg.addColorStop(0.5, `rgba(6, 3, 18, ${(0.9 * s).toFixed(3)})`);
+    bg.addColorStop(1, `rgba(2, 1, 6, ${(0.92 * s).toFixed(3)})`);
+    bctx.fillStyle = bg;
+    bctx.fillRect(0, 0, w, h);
 
-  // Burst synced to each word cut, right behind the word
-  if (active && active.local < 0.55 && s > 0.1) {
-    const p = active.local / 0.55;
-    const bx = w * (0.22 + 0.56 * hash01(active.shot.seed + 1));
-    const by = h * (0.26 + 0.46 * hash01(active.shot.seed + 2));
-    const br = maxDim * (0.2 + p * 0.7);
-    const a = Math.pow(1 - p, 2) * 0.95 * s;
-    drawCosmicGlow(ctx, Math.floor(active.shot.seed) % 2 === 0 ? 'teal' : 'magenta', bx, by, br, a);
+    // Bright teal and magenta light clouds, drifting and pulsing (cached glow sprites)
+    const clouds = [
+      {kind: 'teal' as CosmicGlowKind, x: 0.24 + 0.11 * Math.sin(t * 0.34), y: 0.27 + 0.08 * Math.cos(t * 0.28), rad: 0.62},
+      {kind: 'magenta' as CosmicGlowKind, x: 0.78 + 0.09 * Math.cos(t * 0.3 + 1), y: 0.33 + 0.09 * Math.sin(t * 0.32), rad: 0.58},
+      {kind: 'blue' as CosmicGlowKind, x: 0.53 + 0.12 * Math.sin(t * 0.22 + 2), y: 0.72 + 0.08 * Math.cos(t * 0.25), rad: 0.62},
+      {kind: 'warm' as CosmicGlowKind, x: 0.19 + 0.08 * Math.cos(t * 0.38 + 3), y: 0.78 + 0.05 * Math.sin(t * 0.27), rad: 0.5},
+      {kind: 'teal' as CosmicGlowKind, x: 0.74 + 0.1 * Math.sin(t * 0.26 + 4), y: 0.64 + 0.08 * Math.cos(t * 0.23), rad: 0.48},
+    ];
+    bctx.save();
+    bctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < clouds.length; i += 1) {
+      const cl = clouds[i];
+      const pulse = 0.34 + 0.1 * Math.sin(t * 1.15 + i * 1.9);
+      drawCosmicGlow(bctx, cl.kind, w * cl.x, h * cl.y, maxDim * cl.rad * 0.8, pulse * s);
+    }
+
+    // Ambient light bursts every ~1.9s
+    const burstPeriod = 1.9;
+    const burstPhase = (t % burstPeriod) / burstPeriod;
+    if (burstPhase < 0.34 && s > 0.1) {
+      const burstSeed = Math.floor(t / burstPeriod) * 7.13 + 1;
+      const bx = w * (0.16 + hash01(burstSeed) * 0.68);
+      const by = h * (0.16 + hash01(burstSeed + 2) * 0.62);
+      const br = maxDim * (0.2 + burstPhase * 1.05);
+      const a = (1 - burstPhase / 0.34) * 0.75 * s;
+      drawCosmicGlow(bctx, Math.floor(burstSeed) % 2 === 0 ? 'teal' : 'magenta', bx, by, br, a);
+    }
+
+    // Burst synced to each word cut, right behind the word
+    if (active && active.local < 0.55 && s > 0.1) {
+      const p = active.local / 0.55;
+      const bx = w * (0.22 + 0.56 * hash01(active.shot.seed + 1));
+      const by = h * (0.26 + 0.46 * hash01(active.shot.seed + 2));
+      const br = maxDim * (0.2 + p * 0.7);
+      const a = Math.pow(1 - p, 2) * 0.95 * s;
+      drawCosmicGlow(bctx, Math.floor(active.shot.seed) % 2 === 0 ? 'teal' : 'magenta', bx, by, br, a);
+    }
+
+    // Lens flare drifting across the frame (cached glow sprites + one light streak)
+    const fx = w * (0.28 + 0.44 * (0.5 + 0.5 * Math.sin(t * 0.42 + 0.4)));
+    const fy = h * (0.2 + 0.16 * Math.sin(t * 0.35 + 1.7));
+    const fr = maxDim * 0.13;
+    drawCosmicGlow(bctx, 'white', fx, fy, fr, 0.95 * s);
+    drawCosmicGlow(bctx, 'warm', fx, fy, fr * 1.5, 0.4 * s);
+    const streak = bctx.createLinearGradient(fx - w * 0.36, fy, fx + w * 0.36, fy);
+    streak.addColorStop(0, 'rgba(160, 230, 255, 0)');
+    streak.addColorStop(0.5, `rgba(190, 240, 255, ${(0.55 * s).toFixed(3)})`);
+    streak.addColorStop(1, 'rgba(160, 230, 255, 0)');
+    bctx.globalAlpha = 1;
+    bctx.fillStyle = streak;
+    bctx.fillRect(fx - w * 0.36, fy - h * 0.0035, w * 0.72, h * 0.007);
+    for (let i = 1; i <= 4; i += 1) {
+      const gx = w * 0.5 + (fx - w * 0.5) * -i * 0.5;
+      const gy = h * 0.45 + (fy - h * 0.45) * -i * 0.5;
+      const gr = fr * (0.28 + i * 0.1);
+      drawCosmicGlow(bctx, i % 2 === 0 ? 'teal' : 'magenta', gx, gy, gr, 0.42 * s);
+    }
+    bctx.restore();
+    bctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(backdrop, 0, 0, w, h);
+    ctx.restore();
   }
-  ctx.restore();
 
   // Real starfield: 3 depth layers flying outward from the centre with trails
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   const starScale = Math.max(0.6, w / 1080);
   const maxR = Math.hypot(w, h) * 0.62;
-  const warpCount = 150;
+  const warpCount = 120;
   for (let i = 0; i < warpCount; i += 1) {
     const layer = i % 3;
     const speed = 0.06 + layer * 0.045 + hash01(i * 2.31 + 7) * 0.04;
@@ -1995,7 +2045,7 @@ function drawCosmicScene(
     ctx.arc(x, y, size, 0, Math.PI * 2);
     ctx.fill();
 
-    if (layer === 2 && size > 2.2 && i % 3 === 0) {
+    if (layer === 2 && size > 2.2 && i % 4 === 0) {
       drawCosmicGlow(ctx, 'white', x, y, size * 5, alpha * 0.55);
     }
   }
@@ -2047,7 +2097,7 @@ function drawCosmicScene(
     sg.addColorStop(0, 'rgba(160, 225, 255, 0)');
     sg.addColorStop(1, `rgba(255, 255, 255, ${(0.9 * s * (1 - p * 0.6)).toFixed(3)})`);
     ctx.strokeStyle = sg;
-    ctx.lineWidth = Math.max(2, w * 0.004);
+    ctx.lineWidth = Math.max(2, w * 0.005);
     ctx.lineCap = 'round';
     ctx.shadowColor = 'rgba(160, 225, 255, 0.9)';
     ctx.shadowBlur = w * 0.025;
@@ -2055,29 +2105,6 @@ function drawCosmicScene(
     ctx.moveTo(tx, ty);
     ctx.lineTo(hx, hy);
     ctx.stroke();
-  }
-  ctx.restore();
-
-  // Lens flare drifting across the frame (cached glow sprites + one light streak)
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  const fx = w * (0.28 + 0.44 * (0.5 + 0.5 * Math.sin(t * 0.42 + 0.4)));
-  const fy = h * (0.2 + 0.16 * Math.sin(t * 0.35 + 1.7));
-  const fr = maxDim * 0.13;
-  drawCosmicGlow(ctx, 'white', fx, fy, fr, 0.95 * s);
-  drawCosmicGlow(ctx, 'warm', fx, fy, fr * 1.5, 0.4 * s);
-  const streak = ctx.createLinearGradient(fx - w * 0.36, fy, fx + w * 0.36, fy);
-  streak.addColorStop(0, 'rgba(160, 230, 255, 0)');
-  streak.addColorStop(0.5, `rgba(190, 240, 255, ${(0.55 * s).toFixed(3)})`);
-  streak.addColorStop(1, 'rgba(160, 230, 255, 0)');
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = streak;
-  ctx.fillRect(fx - w * 0.36, fy - h * 0.0035, w * 0.72, h * 0.007);
-  for (let i = 1; i <= 4; i += 1) {
-    const gx = w * 0.5 + (fx - w * 0.5) * -i * 0.5;
-    const gy = h * 0.45 + (fy - h * 0.45) * -i * 0.5;
-    const gr = fr * (0.28 + i * 0.1);
-    drawCosmicGlow(ctx, i % 2 === 0 ? 'teal' : 'magenta', gx, gy, gr, 0.42 * s);
   }
   ctx.restore();
 }
@@ -2099,7 +2126,7 @@ function drawCosmicWord(
   ctx.font = fontAt(100);
   const ratio = Math.max(0.1, ctx.measureText(text).width / 100);
   ctx.restore();
-  const maxW = w * 0.84;
+  const maxW = w * 0.76;
   const fontSize = Math.max(24, Math.min(baseSize, maxW / (ratio * stretch)));
 
   // Per-letter metrics at the final size
@@ -2117,10 +2144,8 @@ function drawCosmicWord(
   const pe = easeOutCubic(p);
   const punch = 1 - pe;
   const push = 1 + 0.1 * clamp(local / Math.max(0.3, dur), 0, 1);
-  const scale = Math.min(
-    (1 + 0.8 * punch) * push,
-    Math.max(1.15, (w * 1.3) / Math.max(1, totalW * stretch))
-  );
+  const scaleCap = Math.max(1.05, (w * 0.96) / Math.max(1, totalW * stretch));
+  const scale = Math.min((1 + 0.8 * punch) * push, scaleCap);
 
   // Different place and angle for every shot
   const px = w * (0.22 + 0.56 * hash01(seed + 1));
@@ -2144,23 +2169,28 @@ function drawCosmicWord(
   const shakeX = (hash01(frame * 2.7 + seed) - 0.5) * 2 * shakeAmp;
   const shakeY = (hash01(frame * 4.9 + seed + 5) - 0.5) * 2 * shakeAmp;
 
-  const halfW = (totalW * stretch) / 2 + w * 0.02;
-  const marginY = fontSize * 0.8 + h * 0.03;
-  const cx = clamp(
-    px + Math.cos(driftDir) * w * 0.05 * driftP + floatX + shakeX,
-    Math.min(w / 2, halfW),
-    Math.max(w / 2, w - halfW)
-  );
-  const cy = clamp(
-    py + Math.sin(driftDir) * h * 0.04 * driftP + floatY + shakeY,
-    marginY,
-    h - marginY
-  );
+  // Fit the rotated, scaled word fully inside the frame so no letter is ever cut off
+  const cosA = Math.abs(Math.cos(angle));
+  const sinA = Math.abs(Math.sin(angle));
+  const wordW = totalW * stretch * scale;
+  const wordH = fontSize * 0.82 * scale;
+  const extX = (wordW / 2) * cosA + (wordH / 2) * sinA + w * 0.02;
+  const extY = (wordH / 2) * cosA + (wordW / 2) * sinA + h * 0.015;
+  const pxTarget = px + Math.cos(driftDir) * w * 0.05 * driftP + floatX + shakeX;
+  const pyTarget = py + Math.sin(driftDir) * h * 0.04 * driftP + floatY + shakeY;
+  const cx = extX * 2 >= w ? w / 2 : clamp(pxTarget, extX, w - extX);
+  const cy = extY * 2 >= h ? h / 2 : clamp(pyTarget, extY, h - extY);
 
   const alpha = clamp(0.3 + 0.7 * easeOutCubic(clamp(local / 0.09, 0, 1)), 0, 1);
   const ribbon = hash01(seed + 6) > 0.35;
   const depthColor = hash01(seed + 7) < 0.5 ? 'rgba(20, 215, 210, 0.9)' : 'rgba(255, 45, 205, 0.9)';
   const depthDark = 'rgba(16, 12, 48, 0.95)';
+
+  // Soft blue-white halo behind the whole word (much cheaper than per-letter shadows)
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  drawCosmicGlow(ctx, 'white', cx, cy, Math.max(wordW * 0.66, fontSize * 2.2), 0.34 * alpha);
+  ctx.restore();
 
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -2203,7 +2233,7 @@ function drawCosmicWord(
   const depthLen = fontSize * 0.24;
   const depthX = -Math.sin(yaw) * depthLen;
   const depthY = (0.3 + Math.sin(pitch) * 0.6) * depthLen;
-  const layers = 4;
+  const layers = 3;
 
   let cursor = -totalW / 2;
   for (let i = 0; i < chars.length; i += 1) {
@@ -2251,14 +2281,10 @@ function drawCosmicWord(
     ctx.fillText(ch, fontSize * 0.022, 0);
     ctx.restore();
 
-    // Front cream face with soft blue-white glow
+    // Front cream face (halo already painted behind the word)
     ctx.save();
     ctx.globalAlpha = lAlpha;
     ctx.fillStyle = '#FFF2D2';
-    ctx.shadowColor = 'rgba(160, 215, 255, 0.95)';
-    ctx.shadowBlur = fontSize * 0.5;
-    ctx.fillText(ch, 0, 0);
-    ctx.shadowBlur = 0;
     ctx.fillText(ch, 0, 0);
     ctx.restore();
 
