@@ -24,7 +24,7 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
 
     const rawLine =
       theme === 'cosmic-3d'
-        ? 'see clearly'
+        ? 'SIN GOLD EMPTY AROUND TO ME'
         : theme === 'kod-sher'
           ? mode === 'fast'
             ? 'why would i do it'
@@ -36,18 +36,20 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
     const lineKind =
       theme === 'cosmic-3d' ? 'plain' : theme === 'kod-sher' && mode !== 'fast' ? 'comment' : 'code';
     const words = rawLine.split(' ').map((w) => w.replace(/[^\p{L}\p{N}]+/gu, '') || w);
+    const isCosmic = theme === 'cosmic-3d';
+    const tokenStep = isCosmic ? 0.7 : 0.25;
     const lines = [
       {
         id: makeId('thumb'),
         kind: lineKind as 'comment' | 'code' | 'plain',
         start: 0.2,
-        end: 3.4,
+        end: isCosmic ? 4.6 : 3.4,
         rawText: rawLine,
         tokens: words.map((word, idx) => ({
           id: makeId('ttok'),
           text: word,
-          start: 0.3 + idx * 0.25,
-          end: 0.55 + idx * 0.25,
+          start: (isCosmic ? 0.25 : 0.3) + idx * tokenStep,
+          end: (isCosmic ? 0.6 : 0.55) + idx * tokenStep,
           role: 'normal' as const,
         })),
       },
@@ -70,28 +72,50 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
     };
 
     const duration = mode === 'fast' ? 33 : 45;
-    const time =
+    const fixedTime =
       theme === 'cosmic-3d' ? 0.68 : theme === 'kod-sher' ? (mode === 'fast' ? 1.6 : 1.8) : 1.7;
 
-    try {
-      renderKineticFrame({
-        ctx,
-        width: w,
-        height: h,
-        time,
-        dt: 0.016,
-        duration,
-        fileName: 'preview.js',
-        lines,
-        settings,
-        camera: createCameraState(),
-        snapCamera: true,
-        bgImage: null,
-        logoImage: null,
-      });
-    } catch {
-      // ignore preview failure
+    const renderAt = (time: number) => {
+      try {
+        renderKineticFrame({
+          ctx,
+          width: w,
+          height: h,
+          time,
+          dt: 0.016,
+          duration,
+          fileName: 'preview.js',
+          lines,
+          settings,
+          camera: createCameraState(),
+          snapCamera: true,
+          bgImage: null,
+          logoImage: null,
+        });
+      } catch {
+        // ignore preview failure
+      }
+    };
+
+    // 3D Motion thumbnail stays alive so the kinetic animation is visible in the picker
+    if (isCosmic) {
+      let raf = 0;
+      let lastDraw = 0;
+      const start = performance.now();
+      const span = 0.25 + words.length * tokenStep;
+      const tick = (now: number) => {
+        if (now - lastDraw >= 34) {
+          lastDraw = now;
+          renderAt(0.25 + (((now - start) / 1000 + 0.35) % span));
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(raf);
     }
+
+    renderAt(fixedTime);
+    return undefined;
   }, [theme, mode]);
 
   return <canvas ref={canvasRef} className="h-full w-full object-cover" aria-hidden />;

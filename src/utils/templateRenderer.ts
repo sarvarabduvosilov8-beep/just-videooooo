@@ -1740,40 +1740,58 @@ function renderRealCodeTemplate(p: CodeTemplateFrameParams): void {
 // 《3D MOTION》 — cosmic kinetic typography, one word per cut
 // ============================================================
 
-interface WordCut {
+interface WordShot {
   text: string;
   start: number;
   end: number;
   lineIdx: number;
   cutIdx: number;
+  shotIdx: number;
+  seed: number;
+}
+
+interface ActiveWordShot {
+  shot: WordShot;
+  local: number;
+  dur: number;
 }
 
 type LyricToken = LyricLine['tokens'][number];
 
-function buildWordCutsForLine(line: LyricLine, lineIdx: number): WordCut[] {
+function buildWordShotsForLine(line: LyricLine, lineIdx: number): WordShot[] {
   const tokens = (line.tokens || []).filter((tk) => (tk.text || '').trim().length > 0);
+  const lineStart = Number.isFinite(line.start) ? line.start : 0;
+  const lineEnd = Number.isFinite(line.end) && line.end > lineStart ? line.end : lineStart + 2;
+
   if (tokens.length === 0) {
     const raw = getLineText(line).replace(/^(\/\/|#)\s*/, '').trim();
     const words = raw.split(/\s+/).filter(Boolean);
     if (words.length === 0) return [];
-    const start = Number.isFinite(line.start) ? line.start : 0;
-    const end = Math.max(start + 0.6, Number.isFinite(line.end) ? line.end : start + 2);
-    const per = (end - start) / words.length;
-    return words.map((w, i) => ({
-      text: w,
-      start: start + i * per,
-      end: Math.min(start + (i + 1) * per, start + i * per + 1.25),
-      lineIdx,
-      cutIdx: i,
-    }));
+    const per = Math.max(0.4, (lineEnd - lineStart) / words.length);
+    const shots: WordShot[] = [];
+    words.forEach((w, i) => {
+      const start = lineStart + i * per;
+      const span = Math.min(1.15, Math.max(0.45, per));
+      shots.push({
+        text: w,
+        start,
+        end: Math.min(lineEnd + 0.45, start + span),
+        lineIdx,
+        cutIdx: i,
+        shotIdx: 0,
+        seed: hashStr(w.toUpperCase()) + lineIdx * 131 + i * 17.3,
+      });
+    });
+    return shots;
   }
+
   // Merge very close words into short phrases ("I SAID", "TO ME", "SEE CLEARLY")
   const groups: LyricToken[][] = [];
   let cur: LyricToken[] = [];
   for (const tk of tokens) {
     const prev = cur[cur.length - 1];
     const curLen = cur.reduce((acc, x) => acc + x.text.length + 1, 0);
-    if (prev && (tk.start - prev.end > 0.16 || cur.length >= 2 || curLen + tk.text.length > 13)) {
+    if (prev && tk.start !== prev.start) {
       groups.push(cur);
       cur = [];
     }
@@ -1781,39 +1799,99 @@ function buildWordCutsForLine(line: LyricLine, lineIdx: number): WordCut[] {
   }
   if (cur.length > 0) groups.push(cur);
 
-  const cuts: WordCut[] = [];
+  const shots: WordShot[] = [];
   for (let g = 0; g < groups.length; g += 1) {
     const group = groups[g];
-    const start = Number.isFinite(group[0].start) ? group[0].start : Number.isFinite(line.start) ? line.start : 0;
+    const start = Number.isFinite(group[0].start) ? group[0].start : lineStart;
     const nextStart = g + 1 < groups.length ? groups[g + 1][0].start : Number.POSITIVE_INFINITY;
     const lastTok = group[group.length - 1];
     const groupEnd = Math.max(start + 0.45, Number.isFinite(lastTok.end) ? lastTok.end : start + 0.6);
-    let end = groupEnd;
+    let windowEnd = groupEnd;
     if (Number.isFinite(nextStart) && nextStart > start) {
-      // cut on the next word, keeping each shot between 0.5 and 1.25 seconds
-      end = Math.min(nextStart, start + 1.25);
+      windowEnd = Math.min(nextStart, groupEnd + 0.4);
+    } else {
+      windowEnd = Math.max(groupEnd, start + 0.85);
     }
-    end = Math.max(end, start + 0.35);
-    cuts.push({
-      text: group.map((x) => x.text.trim()).join(' '),
-      start,
-      end,
-      lineIdx,
-      cutIdx: g,
-    });
+    windowEnd = Math.min(windowEnd, lineEnd + 0.45);
+    windowEnd = Math.min(nextStart, Math.max(windowEnd, start + 0.4));
+
+    // Cut every 0.5-1.1 seconds: long words are re-cut in a new place/angle
+    const span = windowEnd - start;
+    const shotCount = Math.max(1, Math.ceil(span / 1.08));
+    const shotLen = span / shotCount;
+    const text = group.map((x) => x.text.trim()).join(' ');
+    for (let s = 0; s < shotCount; s += 1) {
+      shots.push({
+        text,
+        start: start + s * shotLen,
+        end: start + (s + 1) * shotLen,
+        lineIdx,
+        cutIdx: g,
+        shotIdx: s,
+        seed: hashStr(text.toUpperCase()) + lineIdx * 131 + g * 17.3 + s * 53.7,
+      });
+    }
   }
-  return cuts;
+  return shots;
 }
 
-function findActiveWordCut(lines: LyricLine[], t: number): WordCut | null {
+function findActiveWordShot(lines: LyricLine[], t: number): ActiveWordShot | null {
   const lineIdx = findActiveLine(lines, t);
   if (lineIdx < 0) return null;
-  const cuts = buildWordCutsForLine(lines[lineIdx], lineIdx);
-  for (let i = 0; i < cuts.length; i += 1) {
-    const cut = cuts[i];
-    if (t >= cut.start - 0.02 && t < cut.end) return cut;
+  const shots = buildWordShotsForLine(lines[lineIdx], lineIdx);
+  for (let i = 0; i < shots.length; i += 1) {
+    const shot = shots[i];
+    if (t >= shot.start && t < shot.end) {
+      return {shot, local: t - shot.start, dur: Math.max(0.01, shot.end - shot.start)};
+    }
   }
   return null;
+}
+
+type CosmicGlowKind = 'teal' | 'magenta' | 'blue' | 'white' | 'warm';
+const cosmicGlowSprites: Partial<Record<CosmicGlowKind, HTMLCanvasElement>> = {};
+
+function getCosmicGlowSprite(kind: CosmicGlowKind): HTMLCanvasElement {
+  const cached = cosmicGlowSprites[kind];
+  if (cached) return cached;
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (g) {
+    const palette: Record<CosmicGlowKind, [number, number, number]> = {
+      teal: [20, 236, 222],
+      magenta: [255, 45, 212],
+      blue: [70, 132, 255],
+      white: [225, 240, 255],
+      warm: [255, 90, 200],
+    };
+    const [r, gg, b] = palette[kind];
+    const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, `rgba(${r}, ${gg}, ${b}, 1)`);
+    grad.addColorStop(0.35, `rgba(${r}, ${gg}, ${b}, 0.45)`);
+    grad.addColorStop(0.7, `rgba(${r}, ${gg}, ${b}, 0.12)`);
+    grad.addColorStop(1, `rgba(${r}, ${gg}, ${b}, 0)`);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+  }
+  cosmicGlowSprites[kind] = c;
+  return c;
+}
+
+/** Fast cached radial glow (drawImage of a 256px sprite) instead of building gradients every frame */
+function drawCosmicGlow(
+  ctx: CanvasRenderingContext2D,
+  kind: CosmicGlowKind,
+  cx: number,
+  cy: number,
+  radius: number,
+  alpha: number
+): void {
+  if (alpha <= 0.004 || radius <= 0) return;
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.drawImage(getCosmicGlowSprite(kind), cx - radius, cy - radius, radius * 2, radius * 2);
 }
 
 function drawCosmicScene(
@@ -1821,115 +1899,185 @@ function drawCosmicScene(
   w: number,
   h: number,
   t: number,
-  strength: number
+  strength: number,
+  active: ActiveWordShot | null
 ): void {
   const s = clamp(strength, 0, 1);
   const maxDim = Math.max(w, h);
+  const cx = w / 2;
+  const cy = h * 0.46;
 
   // Deep space gradient
-  const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.5, maxDim * 0.75);
-  bg.addColorStop(0, `rgba(11, 6, 32, ${(0.92 * s).toFixed(3)})`);
-  bg.addColorStop(0.55, `rgba(5, 3, 15, ${(0.88 * s).toFixed(3)})`);
-  bg.addColorStop(1, `rgba(2, 1, 6, ${(0.9 * s).toFixed(3)})`);
+  const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.5, maxDim * 0.78);
+  bg.addColorStop(0, `rgba(13, 7, 38, ${(0.94 * s).toFixed(3)})`);
+  bg.addColorStop(0.5, `rgba(6, 3, 18, ${(0.9 * s).toFixed(3)})`);
+  bg.addColorStop(1, `rgba(2, 1, 6, ${(0.92 * s).toFixed(3)})`);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
-  // Bright teal and magenta light clouds
+  // Bright teal and magenta light clouds, drifting and pulsing (cached glow sprites)
   const clouds = [
-    {color: 'rgba(20, 230, 220, 0.30)', x: 0.25 + 0.08 * Math.sin(t * 0.21), y: 0.28 + 0.06 * Math.cos(t * 0.17), r: 0.55},
-    {color: 'rgba(255, 45, 210, 0.28)', x: 0.78 + 0.07 * Math.cos(t * 0.19 + 1), y: 0.34 + 0.07 * Math.sin(t * 0.23), r: 0.5},
-    {color: 'rgba(60, 120, 255, 0.22)', x: 0.55 + 0.1 * Math.sin(t * 0.13 + 2), y: 0.72 + 0.05 * Math.cos(t * 0.16), r: 0.6},
-    {color: 'rgba(255, 60, 180, 0.18)', x: 0.2 + 0.06 * Math.cos(t * 0.27 + 3), y: 0.78, r: 0.45},
+    {kind: 'teal' as CosmicGlowKind, x: 0.24 + 0.11 * Math.sin(t * 0.34), y: 0.27 + 0.08 * Math.cos(t * 0.28), rad: 0.62},
+    {kind: 'magenta' as CosmicGlowKind, x: 0.78 + 0.09 * Math.cos(t * 0.3 + 1), y: 0.33 + 0.09 * Math.sin(t * 0.32), rad: 0.58},
+    {kind: 'blue' as CosmicGlowKind, x: 0.53 + 0.12 * Math.sin(t * 0.22 + 2), y: 0.72 + 0.08 * Math.cos(t * 0.25), rad: 0.62},
+    {kind: 'warm' as CosmicGlowKind, x: 0.19 + 0.08 * Math.cos(t * 0.38 + 3), y: 0.78 + 0.05 * Math.sin(t * 0.27), rad: 0.5},
+    {kind: 'teal' as CosmicGlowKind, x: 0.74 + 0.1 * Math.sin(t * 0.26 + 4), y: 0.64 + 0.08 * Math.cos(t * 0.23), rad: 0.48},
   ];
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  for (const cl of clouds) {
-    const cx = w * cl.x;
-    const cy = h * cl.y;
-    const r = maxDim * cl.r;
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    g.addColorStop(0, cl.color.replace(/[\d.]+\)$/, `${(0.3 * s).toFixed(3)})`));
-    g.addColorStop(0.45, cl.color.replace(/[\d.]+\)$/, `${(0.1 * s).toFixed(3)})`));
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  for (let i = 0; i < clouds.length; i += 1) {
+    const cl = clouds[i];
+    const pulse = 0.34 + 0.1 * Math.sin(t * 1.15 + i * 1.9);
+    drawCosmicGlow(ctx, cl.kind, w * cl.x, h * cl.y, maxDim * cl.rad * 0.8, pulse * s);
   }
 
-  // Light bursts popping every ~2.2s
-  const burstPeriod = 2.2;
+  // Ambient light bursts every ~1.9s
+  const burstPeriod = 1.9;
   const burstPhase = (t % burstPeriod) / burstPeriod;
-  if (burstPhase < 0.32 && s > 0.1) {
+  if (burstPhase < 0.34 && s > 0.1) {
     const burstSeed = Math.floor(t / burstPeriod) * 7.13 + 1;
-    const bx = w * (0.2 + hash01(burstSeed) * 0.6);
-    const by = h * (0.2 + hash01(burstSeed + 2) * 0.55);
-    const br = maxDim * (0.18 + burstPhase * 0.9);
-    const a = (1 - burstPhase / 0.32) * 0.55 * s;
-    const col = Math.floor(burstSeed) % 2 === 0 ? '20, 235, 220' : '255, 45, 210';
-    const g = ctx.createRadialGradient(bx, by, 0, bx, by, br);
-    g.addColorStop(0, `rgba(${col}, ${a.toFixed(3)})`);
-    g.addColorStop(0.5, `rgba(${col}, ${(a * 0.35).toFixed(3)})`);
-    g.addColorStop(1, `rgba(${col}, 0)`);
-    ctx.fillStyle = g;
-    ctx.fillRect(bx - br, by - br, br * 2, br * 2);
+    const bx = w * (0.16 + hash01(burstSeed) * 0.68);
+    const by = h * (0.16 + hash01(burstSeed + 2) * 0.62);
+    const br = maxDim * (0.2 + burstPhase * 1.05);
+    const a = (1 - burstPhase / 0.34) * 0.75 * s;
+    drawCosmicGlow(ctx, Math.floor(burstSeed) % 2 === 0 ? 'teal' : 'magenta', bx, by, br, a);
+  }
+
+  // Burst synced to each word cut, right behind the word
+  if (active && active.local < 0.55 && s > 0.1) {
+    const p = active.local / 0.55;
+    const bx = w * (0.22 + 0.56 * hash01(active.shot.seed + 1));
+    const by = h * (0.26 + 0.46 * hash01(active.shot.seed + 2));
+    const br = maxDim * (0.2 + p * 0.7);
+    const a = Math.pow(1 - p, 2) * 0.95 * s;
+    drawCosmicGlow(ctx, Math.floor(active.shot.seed) % 2 === 0 ? 'teal' : 'magenta', bx, by, br, a);
   }
   ctx.restore();
 
-  // Twinkling stars
+  // Real starfield: 3 depth layers flying outward from the centre with trails
   ctx.save();
-  const count = 90;
-  const scaleStar = Math.max(0.6, w / 1080);
-  for (let i = 0; i < count; i += 1) {
+  ctx.globalCompositeOperation = 'lighter';
+  const starScale = Math.max(0.6, w / 1080);
+  const maxR = Math.hypot(w, h) * 0.62;
+  const warpCount = 150;
+  for (let i = 0; i < warpCount; i += 1) {
+    const layer = i % 3;
+    const speed = 0.06 + layer * 0.045 + hash01(i * 2.31 + 7) * 0.04;
+    const phase = (t * speed + hash01(i * 1.73 + 3)) % 1;
+    const ang = hash01(i * 4.13 + 2) * Math.PI * 2;
+    const r = Math.pow(phase, 1.75) * maxR;
+    const x = cx + Math.cos(ang) * r;
+    const y = cy + Math.sin(ang) * r * 1.08;
+    const tw = 0.55 + 0.45 * Math.sin(t * (2.4 + hash01(i * 3.1) * 3.5) + i * 1.3);
+    const size = (0.65 + layer * 0.7 + phase * (1.1 + layer * 0.85)) * starScale * 1.55;
+    const alpha = clamp((0.22 + phase * 0.78) * tw * s, 0, 1);
+
+    if (layer >= 1 && phase > 0.07) {
+      const prevPhase = Math.max(0, phase - (0.028 + layer * 0.014));
+      const pr = Math.pow(prevPhase, 1.75) * maxR;
+      const px = cx + Math.cos(ang) * pr;
+      const py = cy + Math.sin(ang) * pr * 1.08;
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle =
+        i % 4 === 0
+          ? `rgba(255, 160, 240, ${(alpha * 0.8).toFixed(3)})`
+          : `rgba(190, 230, 255, ${(alpha * 0.8).toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.8, size * 0.55);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = i % 6 === 0 ? '#c9e9ff' : '#ffffff';
+    ctx.beginPath();
+    ctx.arc(x, y, size, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (layer === 2 && size > 2.2 && i % 3 === 0) {
+      drawCosmicGlow(ctx, 'white', x, y, size * 5, alpha * 0.55);
+    }
+  }
+  ctx.restore();
+
+  // Twinkling glint stars
+  ctx.save();
+  for (let i = 0; i < 42; i += 1) {
     const x = hash01(i * 3.71 + 1) * w;
     const y = hash01(i * 7.13 + 4) * h;
-    const r = (0.6 + hash01(i * 1.3 + 2) * 1.8) * scaleStar * 1.4;
-    const tw = 0.25 + 0.75 * Math.abs(Math.sin(t * (0.5 + hash01(i) * 1.4) + i * 1.7));
-    ctx.globalAlpha = 0.55 * tw * s;
+    const r = (0.6 + hash01(i * 1.3 + 2) * 1.6) * starScale * 1.3;
+    const tw = 0.2 + 0.8 * Math.abs(Math.sin(t * (0.7 + hash01(i) * 1.8) + i * 1.7));
+    ctx.globalAlpha = 0.6 * tw * s;
     ctx.fillStyle = i % 5 === 0 ? '#cfe8ff' : '#ffffff';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
-    if (i % 11 === 0 && tw > 0.82) {
-      ctx.globalAlpha = 0.5 * tw * s;
+    if (i % 9 === 0 && tw > 0.78) {
+      ctx.globalAlpha = 0.55 * tw * s;
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = Math.max(0.8, r * 0.5);
+      ctx.lineWidth = Math.max(0.8, r * 0.45);
       ctx.beginPath();
-      ctx.moveTo(x - r * 4, y);
-      ctx.lineTo(x + r * 4, y);
-      ctx.moveTo(x, y - r * 4);
-      ctx.lineTo(x, y + r * 4);
+      ctx.moveTo(x - r * 4.5, y);
+      ctx.lineTo(x + r * 4.5, y);
+      ctx.moveTo(x, y - r * 4.5);
+      ctx.lineTo(x, y + r * 4.5);
       ctx.stroke();
     }
   }
   ctx.restore();
 
-  // Lens flare drifting slowly
+  // Shooting star every ~2.6s
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  const fx = w * (0.3 + 0.4 * (0.5 + 0.5 * Math.sin(t * 0.33 + 0.4)));
-  const fy = h * (0.22 + 0.12 * Math.sin(t * 0.27 + 1.7));
-  const fr = maxDim * 0.11;
-  const fg = ctx.createRadialGradient(fx, fy, 0, fx, fy, fr);
-  fg.addColorStop(0, `rgba(255, 255, 255, ${(0.85 * s).toFixed(3)})`);
-  fg.addColorStop(0.18, `rgba(150, 225, 255, ${(0.5 * s).toFixed(3)})`);
-  fg.addColorStop(0.55, `rgba(255, 70, 220, ${(0.14 * s).toFixed(3)})`);
-  fg.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = fg;
-  ctx.fillRect(fx - fr, fy - fr, fr * 2, fr * 2);
-  const streak = ctx.createLinearGradient(fx - w * 0.32, fy, fx + w * 0.32, fy);
+  const shootPeriod = 2.6;
+  const shootLocal = t % shootPeriod;
+  if (shootLocal < 0.55) {
+    const p = shootLocal / 0.55;
+    const idx = Math.floor(t / shootPeriod);
+    const sx = w * (0.08 + hash01(idx * 5.7 + 1) * 0.55);
+    const sy = h * (0.06 + hash01(idx * 3.3 + 2) * 0.34);
+    const dir = 0.42 + hash01(idx * 7.1 + 3) * 0.3;
+    const dist = maxDim * 0.62;
+    const hx = sx + Math.cos(dir) * dist * p;
+    const hy = sy + Math.sin(dir) * dist * p;
+    const tx = hx - Math.cos(dir) * maxDim * 0.16;
+    const ty = hy - Math.sin(dir) * maxDim * 0.16;
+    const sg = ctx.createLinearGradient(tx, ty, hx, hy);
+    sg.addColorStop(0, 'rgba(160, 225, 255, 0)');
+    sg.addColorStop(1, `rgba(255, 255, 255, ${(0.9 * s * (1 - p * 0.6)).toFixed(3)})`);
+    ctx.strokeStyle = sg;
+    ctx.lineWidth = Math.max(2, w * 0.004);
+    ctx.lineCap = 'round';
+    ctx.shadowColor = 'rgba(160, 225, 255, 0.9)';
+    ctx.shadowBlur = w * 0.025;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(hx, hy);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Lens flare drifting across the frame (cached glow sprites + one light streak)
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const fx = w * (0.28 + 0.44 * (0.5 + 0.5 * Math.sin(t * 0.42 + 0.4)));
+  const fy = h * (0.2 + 0.16 * Math.sin(t * 0.35 + 1.7));
+  const fr = maxDim * 0.13;
+  drawCosmicGlow(ctx, 'white', fx, fy, fr, 0.95 * s);
+  drawCosmicGlow(ctx, 'warm', fx, fy, fr * 1.5, 0.4 * s);
+  const streak = ctx.createLinearGradient(fx - w * 0.36, fy, fx + w * 0.36, fy);
   streak.addColorStop(0, 'rgba(160, 230, 255, 0)');
-  streak.addColorStop(0.5, `rgba(190, 240, 255, ${(0.45 * s).toFixed(3)})`);
+  streak.addColorStop(0.5, `rgba(190, 240, 255, ${(0.55 * s).toFixed(3)})`);
   streak.addColorStop(1, 'rgba(160, 230, 255, 0)');
+  ctx.globalAlpha = 1;
   ctx.fillStyle = streak;
-  ctx.fillRect(fx - w * 0.32, fy - h * 0.003, w * 0.64, h * 0.006);
-  for (let i = 1; i <= 3; i += 1) {
-    const gx = w * 0.5 + (fx - w * 0.5) * -i * 0.55;
-    const gy = h * 0.45 + (fy - h * 0.45) * -i * 0.55;
+  ctx.fillRect(fx - w * 0.36, fy - h * 0.0035, w * 0.72, h * 0.007);
+  for (let i = 1; i <= 4; i += 1) {
+    const gx = w * 0.5 + (fx - w * 0.5) * -i * 0.5;
+    const gy = h * 0.45 + (fy - h * 0.45) * -i * 0.5;
     const gr = fr * (0.28 + i * 0.1);
-    const gg = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
-    gg.addColorStop(0, i % 2 === 0 ? `rgba(30, 220, 220, ${(0.16 * s).toFixed(3)})` : `rgba(255, 50, 210, ${(0.14 * s).toFixed(3)})`);
-    gg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = gg;
-    ctx.fillRect(gx - gr, gy - gr, gr * 2, gr * 2);
+    drawCosmicGlow(ctx, i % 2 === 0 ? 'teal' : 'magenta', gx, gy, gr, 0.42 * s);
   }
   ctx.restore();
 }
@@ -1938,120 +2086,211 @@ function drawCosmicWord(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  cut: WordCut,
-  local: number
+  active: ActiveWordShot
 ): void {
-  const text = cut.text.toUpperCase();
+  const {shot, local, dur} = active;
+  const text = shot.text.toUpperCase();
   if (!text) return;
-  const baseSize = Math.min(w * 0.215, h * 0.115);
+  const baseSize = Math.min(w * 0.225, h * 0.12);
   const fontAt = (size: number) => `900 ${Math.round(size)}px ${SANS_FONT}`;
+  const stretch = 1.1;
+
   ctx.save();
   ctx.font = fontAt(100);
   const ratio = Math.max(0.1, ctx.measureText(text).width / 100);
   ctx.restore();
   const maxW = w * 0.84;
-  const stretch = 1.08;
-  const fontSize = Math.max(22, Math.min(baseSize, maxW / (ratio * stretch)));
+  const fontSize = Math.max(24, Math.min(baseSize, maxW / (ratio * stretch)));
 
-  // Deterministic placement/angle per cut — every word in a different place
-  const seed = hashStr(text) + cut.lineIdx * 131 + cut.cutIdx * 17.3;
-  const px = w * (0.24 + 0.52 * hash01(seed + 1));
-  const py = h * (0.26 + 0.46 * hash01(seed + 2));
-  const angle = (hash01(seed + 3) - 0.5) * 0.5;
-  const yaw = (hash01(seed + 4) - 0.5) * 1.1 + Math.sin(local * 2.4) * 0.18;
-  const tiltX = (hash01(seed + 5) - 0.5) * 0.35;
+  // Per-letter metrics at the final size
+  ctx.save();
+  ctx.font = fontAt(fontSize);
+  const chars = Array.from(text);
+  const widths = chars.map((ch) => ctx.measureText(ch).width);
+  ctx.restore();
+  const tracking = fontSize * 0.015;
+  const totalW = widths.reduce((a, b) => a + b, 0) + tracking * Math.max(0, chars.length - 1);
 
-  // Zoom punch + quick fade-in on each cut
+  const seed = shot.seed;
+  // Strong zoom punch on every cut, then slow push-in
   const p = clamp(local / 0.16, 0, 1);
-  const scale = 1 + 0.28 * (1 - easeOutCubic(p));
-  const alpha = clamp(0.25 + 0.75 * easeOutCubic(clamp(local / 0.08, 0, 1)), 0, 1);
+  const pe = easeOutCubic(p);
+  const punch = 1 - pe;
+  const push = 1 + 0.1 * clamp(local / Math.max(0.3, dur), 0, 1);
+  const scale = Math.min(
+    (1 + 0.8 * punch) * push,
+    Math.max(1.15, (w * 1.3) / Math.max(1, totalW * stretch))
+  );
+
+  // Different place and angle for every shot
+  const px = w * (0.22 + 0.56 * hash01(seed + 1));
+  const py = h * (0.26 + 0.46 * hash01(seed + 2));
+  const baseAngle = (hash01(seed + 3) - 0.5) * 0.56;
+  const baseYaw = (hash01(seed + 4) - 0.5) * 1.1;
+  const yaw = baseYaw + Math.sin(local * 3.4 + seed) * 0.32 + punch * 0.5;
+  const pitch = (hash01(seed + 5) - 0.5) * 0.4 + Math.sin(local * 2.8 + seed) * 0.1;
+  const angle =
+    baseAngle + Math.sin(local * 2.2 + seed) * 0.055 + (hash01(seed + 9) - 0.5) * 0.16 * punch;
+
+  // Drift + float during the shot so the word never sits still
+  const driftDir = hash01(seed + 10) * Math.PI * 2;
+  const driftP = clamp(local / Math.max(0.3, dur), 0, 1);
+  const floatX = Math.sin(local * 4.2 + seed) * w * 0.012;
+  const floatY = Math.cos(local * 3.6 + seed * 1.3) * h * 0.01;
+
   // Short shake right after the cut
-  const shakeAmp = Math.max(0, 1 - local / 0.2) * w * 0.016;
-  const shakeFrame = Math.floor((cut.start + local) * 60);
-  const shakeX = (hash01(shakeFrame * 3.1 + cut.cutIdx) - 0.5) * 2 * shakeAmp;
-  const shakeY = (hash01(shakeFrame * 5.7 + cut.cutIdx + 4) - 0.5) * 2 * shakeAmp;
+  const shakeAmp = Math.max(0, 1 - local / 0.24) * w * 0.028;
+  const frame = Math.floor((shot.start + local) * 60);
+  const shakeX = (hash01(frame * 2.7 + seed) - 0.5) * 2 * shakeAmp;
+  const shakeY = (hash01(frame * 4.9 + seed + 5) - 0.5) * 2 * shakeAmp;
 
-  const halfW = (fontSize * ratio * stretch) / 2 + w * 0.03;
-  const cx = clamp(px + shakeX, Math.min(w / 2, halfW), Math.max(w / 2, w - halfW));
-  const cy = clamp(py + shakeY, fontSize * 0.75 + h * 0.03, h - fontSize * 0.75 - h * 0.03);
+  const halfW = (totalW * stretch) / 2 + w * 0.02;
+  const marginY = fontSize * 0.8 + h * 0.03;
+  const cx = clamp(
+    px + Math.cos(driftDir) * w * 0.05 * driftP + floatX + shakeX,
+    Math.min(w / 2, halfW),
+    Math.max(w / 2, w - halfW)
+  );
+  const cy = clamp(
+    py + Math.sin(driftDir) * h * 0.04 * driftP + floatY + shakeY,
+    marginY,
+    h - marginY
+  );
 
-  const ribbon = hash01(seed + 6) > 0.42;
-  const depthColor = hash01(seed + 7) < 0.5 ? 'rgba(20, 210, 205, 0.85)' : 'rgba(255, 45, 205, 0.85)';
-  const depthDark = 'rgba(14, 10, 42, 0.95)';
+  const alpha = clamp(0.3 + 0.7 * easeOutCubic(clamp(local / 0.09, 0, 1)), 0, 1);
+  const ribbon = hash01(seed + 6) > 0.35;
+  const depthColor = hash01(seed + 7) < 0.5 ? 'rgba(20, 215, 210, 0.9)' : 'rgba(255, 45, 205, 0.9)';
+  const depthDark = 'rgba(16, 12, 48, 0.95)';
 
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.translate(cx, cy);
-  ctx.rotate(angle + (1 - easeOutCubic(p)) * 0.08 * (hash01(seed + 8) - 0.5));
+  ctx.rotate(angle);
+  const cosYaw = clamp(Math.cos(yaw), 0.55, 1);
+  ctx.transform(cosYaw, 0, Math.sin(yaw) * 0.28, 1, 0, 0);
   ctx.scale(scale * stretch, scale);
   ctx.font = fontAt(fontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
   if (ribbon) {
-    // Thin white light ribbon behind the text
-    const rw = Math.max(fontSize * 2.2, fontSize * ratio * 1.15);
-    const amp = fontSize * (0.22 + 0.08 * Math.sin(local * 3.1));
+    // Moving thin white light ribbon behind the text
+    const rw = Math.max(fontSize * 2.4, totalW * 0.78);
+    const amp = fontSize * 0.34;
     ctx.save();
-    ctx.globalAlpha = alpha * 0.75;
-    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-    ctx.shadowColor = 'rgba(170, 225, 255, 0.95)';
-    ctx.shadowBlur = fontSize * 0.35;
-    ctx.lineWidth = Math.max(2, fontSize * 0.022);
-    ctx.beginPath();
-    for (let i = 0; i <= 40; i += 1) {
-      const rx = -rw + (i / 40) * rw * 2;
-      const ry = Math.sin((i / 40) * Math.PI * 2.4 + local * 3.2 + seed) * amp * 0.35;
-      if (i === 0) ctx.moveTo(rx, ry);
-      else ctx.lineTo(rx, ry);
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.shadowColor = 'rgba(160, 225, 255, 0.95)';
+    ctx.shadowBlur = fontSize * 0.5;
+    ctx.lineCap = 'round';
+    for (let pass = 0; pass < 2; pass += 1) {
+      ctx.beginPath();
+      for (let i = 0; i <= 48; i += 1) {
+        const u = i / 48;
+        const rx = -rw + u * rw * 2;
+        const ry =
+          Math.sin(u * Math.PI * 2.6 + local * 5.2 + seed) * amp * (0.35 + 0.65 * Math.sin(u * Math.PI));
+        if (i === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      }
+      ctx.strokeStyle = pass === 0 ? 'rgba(255,255,255,0.5)' : 'rgba(255,255,255,0.95)';
+      ctx.lineWidth = pass === 0 ? Math.max(4, fontSize * 0.07) : Math.max(1.5, fontSize * 0.02);
+      ctx.stroke();
     }
-    ctx.stroke();
     ctx.restore();
   }
 
-  // 3D extruded back layers
-  const depthLen = fontSize * 0.26;
-  const dx = -Math.sin(yaw) * depthLen;
-  const dy = (0.35 + tiltX) * depthLen * 0.55;
-  const layers = 7;
-  for (let i = layers; i >= 1; i -= 1) {
-    const k = i / layers;
+  // 3D depth vector
+  const depthLen = fontSize * 0.24;
+  const depthX = -Math.sin(yaw) * depthLen;
+  const depthY = (0.3 + Math.sin(pitch) * 0.6) * depthLen;
+  const layers = 4;
+
+  let cursor = -totalW / 2;
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    const cw = widths[i];
+    const charX = cursor + cw / 2;
+    cursor += cw + tracking;
+    if (!ch.trim()) continue;
+
+    // Per-letter staggered entrance + continuous idle bob/wobble
+    const delay = i / Math.max(1, chars.length - 1) * Math.min(0.12, dur * 0.16);
+    const lp = clamp((local - delay) / Math.min(0.15, dur * 0.24) + 0.22, 0, 1);
+    const le = easeOutCubic(lp);
+    const lSeed = seed + i * 13.7;
+    const ox = (hash01(lSeed + 1) - 0.5) * fontSize * 0.9 * (1 - le);
+    const oy =
+      (hash01(lSeed + 2) - 0.5) * fontSize * 0.9 * (1 - le) +
+      Math.sin(local * 3.4 + i * 0.8) * fontSize * 0.025;
+    const lScale = 0.4 + 0.6 * le;
+    const lRot = (hash01(lSeed + 3) - 0.5) * 1.4 * (1 - le) + Math.sin(local * 2.8 + i) * 0.025;
+    const lAlpha = alpha * clamp(lp * 1.4, 0, 1);
+    if (lAlpha <= 0.01) continue;
+
     ctx.save();
-    ctx.globalAlpha = alpha * (0.55 + 0.35 * (1 - k));
-    ctx.fillStyle = k > 0.45 ? depthDark : depthColor;
-    ctx.fillText(text, dx * k, dy * k);
+    ctx.translate(charX + ox, oy);
+    ctx.rotate(lRot);
+    ctx.scale(lScale, lScale);
+    ctx.globalAlpha = lAlpha;
+
+    // 3D extruded back layers
+    for (let l = layers; l >= 1; l -= 1) {
+      const k = l / layers;
+      ctx.fillStyle = k > 0.4 ? depthDark : depthColor;
+      ctx.globalAlpha = lAlpha * (0.5 + 0.4 * (1 - k));
+      ctx.fillText(ch, depthX * k, depthY * k);
+    }
+
+    // Teal / magenta chromatic rim
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = lAlpha * 0.6;
+    ctx.fillStyle = 'rgba(40, 220, 220, 0.7)';
+    ctx.fillText(ch, -fontSize * 0.022, 0);
+    ctx.fillStyle = 'rgba(255, 50, 210, 0.65)';
+    ctx.fillText(ch, fontSize * 0.022, 0);
+    ctx.restore();
+
+    // Front cream face with soft blue-white glow
+    ctx.save();
+    ctx.globalAlpha = lAlpha;
+    ctx.fillStyle = '#FFF2D2';
+    ctx.shadowColor = 'rgba(160, 215, 255, 0.95)';
+    ctx.shadowBlur = fontSize * 0.5;
+    ctx.fillText(ch, 0, 0);
+    ctx.shadowBlur = 0;
+    ctx.fillText(ch, 0, 0);
+    ctx.restore();
+
     ctx.restore();
   }
-
-  // Teal / magenta chromatic rim
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  ctx.globalAlpha = alpha * 0.55;
-  ctx.fillStyle = 'rgba(40, 220, 220, 0.7)';
-  ctx.fillText(text, -fontSize * 0.018, 0);
-  ctx.fillStyle = 'rgba(255, 50, 210, 0.65)';
-  ctx.fillText(text, fontSize * 0.018, 0);
-  ctx.restore();
-
-  // Front cream face with soft blue-white glow
-  ctx.save();
-  ctx.fillStyle = '#FFF2D2';
-  ctx.shadowColor = 'rgba(160, 215, 255, 0.95)';
-  ctx.shadowBlur = fontSize * 0.42;
-  ctx.fillText(text, 0, 0);
-  ctx.shadowBlur = fontSize * 0.16;
-  ctx.fillText(text, 0, 0);
-  ctx.restore();
-
   ctx.restore();
 }
 
 function renderCosmicTemplate(p: CodeTemplateFrameParams): void {
   const {ctx, width: w, height: h, time: t, duration, settings, lines} = p;
   const darkness = clamp(settings.bgDarkness ?? 0.68, 0.3, 0.9);
+  const active = findActiveWordShot(lines, t);
+
+  // Camera shake right after each cut (whole scene, slightly overscanned)
+  let shakeX = 0;
+  let shakeY = 0;
+  if (active) {
+    const amp = Math.max(0, 1 - active.local / 0.22) * w * 0.02;
+    if (amp > 0.01) {
+      const f = Math.floor(t * 60);
+      shakeX = (hash01(f * 3.13 + active.shot.seed) - 0.5) * 2 * amp;
+      shakeY = (hash01(f * 5.71 + active.shot.seed + 7) - 0.5) * 2 * amp;
+    }
+  }
+
+  ctx.save();
+  ctx.translate(w / 2 + shakeX, h / 2 + shakeY);
+  ctx.scale(1.04, 1.04);
+  ctx.translate(-w / 2, -h / 2);
 
   ctx.fillStyle = '#020106';
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillRect(-w * 0.1, -h * 0.1, w * 1.2, h * 1.2);
 
   // Optional user background photo / video, then the cosmic layer over it
   let hasMedia = false;
@@ -2065,13 +2304,14 @@ function renderCosmicTemplate(p: CodeTemplateFrameParams): void {
     ctx.fillStyle = `rgba(2, 1, 6, ${clamp(darkness, 0.3, 0.9).toFixed(3)})`;
     ctx.fillRect(0, 0, w, h);
   }
-  drawCosmicScene(ctx, w, h, t, hasMedia ? 0.6 : 1);
+  drawCosmicScene(ctx, w, h, t, hasMedia ? 0.7 : 1, active);
   drawVignette(ctx, w, h, 0.55);
 
-  const cut = findActiveWordCut(lines, t);
-  if (cut) {
-    drawCosmicWord(ctx, w, h, cut, Math.max(0, t - cut.start));
+  if (active) {
+    drawCosmicWord(ctx, w, h, active);
   }
+
+  ctx.restore();
 
   drawGrain(ctx, w, h, t, settings.grainIntensity ?? 0.18);
   fadeToBlack(ctx, w, h, duration, t);

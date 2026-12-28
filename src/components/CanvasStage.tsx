@@ -71,10 +71,8 @@ export function CanvasStage({
       const canvas = canvasRef.current;
       if (canvas) {
         const activeProj = projectRef.current;
-        const dims = getCanvasDimensions(
-          activeProj.settings.aspectRatio,
-          activeProj.settings.exportQuality === '1080p' ? '1080p' : '720p'
-        );
+        // Preview renders at 720p for buttery-smooth animation on phones; export uses full quality
+        const dims = getCanvasDimensions(activeProj.settings.aspectRatio, '720p');
         if (canvas.width !== dims.width || canvas.height !== dims.height) {
           canvas.width = dims.width;
           canvas.height = dims.height;
