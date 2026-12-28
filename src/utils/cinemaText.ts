@@ -104,11 +104,11 @@ export function getCinemaMaterials(): CinemaMaterials {
     color: 0xfff2d8,
     roughness: 0.4,
     metalness: 0.04,
-    clearcoat: 0.38,
-    clearcoatRoughness: 0.28,
-    envMapIntensity: 0.36,
-    emissive: 0x2e1e0a,
-    emissiveIntensity: 0.22,
+    clearcoat: 0.28,
+    clearcoatRoughness: 0.3,
+    envMapIntensity: 0.22,
+    emissive: 0x3a2710,
+    emissiveIntensity: 0.28,
   });
 
   const side = new THREE.MeshStandardMaterial({
@@ -139,20 +139,20 @@ export function getCinemaMaterials(): CinemaMaterials {
   side.customProgramCacheKey = () => 'cinema3d-side-v1';
 
   const goldFront = new THREE.MeshStandardMaterial({
-    color: 0xffc24a,
-    metalness: 0.88,
+    color: 0xffd15c,
+    metalness: 0.78,
     roughness: 0.22,
-    emissive: 0x6e3d00,
-    emissiveIntensity: 0.45,
-    envMapIntensity: 1.3,
+    emissive: 0x8a5600,
+    emissiveIntensity: 0.55,
+    envMapIntensity: 1.2,
   });
   const goldSide = new THREE.MeshStandardMaterial({
-    color: 0xff9a2e,
-    metalness: 0.82,
-    roughness: 0.28,
-    emissive: 0x522400,
-    emissiveIntensity: 0.35,
-    envMapIntensity: 1.1,
+    color: 0xffb03a,
+    metalness: 0.78,
+    roughness: 0.3,
+    emissive: 0x6a3600,
+    emissiveIntensity: 0.45,
+    envMapIntensity: 1.0,
   });
 
   const ghostFront = new THREE.MeshBasicMaterial({

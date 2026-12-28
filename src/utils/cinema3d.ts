@@ -645,9 +645,9 @@ function makeNebulaTexture(seed: number): THREE.Texture {
     ctx.globalCompositeOperation = 'lighter';
     const rand = mulberry32(seed);
     for (let i = 0; i < 7; i += 1) {
-      const cx = size * (0.3 + rand() * 0.4);
-      const cy = size * (0.3 + rand() * 0.4);
-      const r = size * (0.18 + rand() * 0.24);
+      const cx = size * (0.32 + rand() * 0.36);
+      const cy = size * (0.32 + rand() * 0.36);
+      const r = size * (0.14 + rand() * 0.16);
       const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
       g.addColorStop(0, `rgba(255,255,255,${(0.42 + rand() * 0.24).toFixed(3)})`);
       g.addColorStop(0.5, `rgba(255,255,255,${(0.16 + rand() * 0.12).toFixed(3)})`);
@@ -655,6 +655,14 @@ function makeNebulaTexture(seed: number): THREE.Texture {
       ctx.fillStyle = g;
       ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
     }
+    // Soft circular mask so the sprite quad never shows a hard rectangular edge
+    ctx.globalCompositeOperation = 'destination-in';
+    const mask = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    mask.addColorStop(0, 'rgba(0,0,0,1)');
+    mask.addColorStop(0.7, 'rgba(0,0,0,0.85)');
+    mask.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = mask;
+    ctx.fillRect(0, 0, size, size);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -697,10 +705,10 @@ function ensureEngine(): CinemaEngine | null {
       envScene.background = new THREE.Color(0x0a0718);
       const envBox = new THREE.BoxGeometry(1, 1, 1);
       const envLights: Array<[number, [number, number, number], [number, number, number]]> = [
-        [0x2ee6e0, [-4, 1, -3], [5, 3, 1]],
-        [0xff45cf, [4, 0, -3], [5, 3, 1]],
-        [0xfff0d2, [0, 5, 3], [6, 2, 1]],
-        [0x4a3bff, [0, -5, 0], [8, 1, 8]],
+        [0xa8f2ee, [-4, 1, -3], [5, 3, 1]],
+        [0xffc2ef, [4, 0, -3], [5, 3, 1]],
+        [0xfff4e2, [0, 5, 3], [6, 2, 1]],
+        [0x9c90ff, [0, -5, 0], [8, 1, 8]],
       ];
       for (const [color, pos, scale] of envLights) {
         const panel = new THREE.Mesh(
@@ -810,10 +818,10 @@ function ensureEngine(): CinemaEngine | null {
       });
       material.fog = false;
       const sprite = new THREE.Sprite(material);
-      const scale = 22 + nebRand() * 24;
-      const baseX = (nebRand() - 0.5) * 34;
-      const baseY = (nebRand() - 0.5) * 38;
-      const baseZ = -20 - nebRand() * 36;
+      const scale = 24 + nebRand() * 20;
+      const baseX = (nebRand() - 0.5) * 26;
+      const baseY = (nebRand() - 0.5) * 32;
+      const baseZ = -18 - nebRand() * 32;
       sprite.position.set(baseX, baseY, baseZ);
       sprite.scale.set(scale, scale, 1);
       sprite.renderOrder = 1;
@@ -847,7 +855,7 @@ function ensureEngine(): CinemaEngine | null {
     scene.add(floor);
 
     // Lights: cream key, cyan + magenta rim, warm fill
-    const hemi = new THREE.HemisphereLight(0x8fa8ff, 0x07060f, 0.5);
+    const hemi = new THREE.HemisphereLight(0xc8d4ff, 0x0a0812, 0.42);
     scene.add(hemi);
     const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.8);
     keyLight.position.set(2.4, 3.2, 4.5);
@@ -1002,7 +1010,7 @@ function getPhraseRuntime(
   const root = new THREE.Group();
   const words: RuntimeWord[] = [];
   let totalWidth = 0;
-  const gap = 0.34;
+  const gap = 0.36;
 
   for (let i = 0; i < phrase.words.length; i += 1) {
     const w = phrase.words[i];
@@ -1017,20 +1025,22 @@ function getPhraseRuntime(
     });
     obj.group.userData.wordIndex = i;
     root.add(obj.group);
-    totalWidth += obj.width + (words.length > 1 ? gap : 0);
+    const effectiveWidth = obj.width * (w.key ? 1.16 : 1);
+    totalWidth += effectiveWidth + (words.length > 1 ? gap : 0);
   }
 
   if (words.length === 0) {
     return null;
   }
 
-  // Center layout: x positions relative to phrase center
+  // Center layout: x positions relative to phrase center (key words are 16% larger)
   let cursor = -totalWidth / 2;
   for (let i = 0; i < words.length; i += 1) {
     const wr = words[i];
-    wr.baseX = cursor + wr.obj.width / 2;
+    const effectiveWidth = wr.obj.width * (wr.word.key ? 1.16 : 1);
+    wr.baseX = cursor + effectiveWidth / 2;
     wr.obj.group.position.set(wr.baseX, 0, 0);
-    cursor += wr.obj.width + gap;
+    cursor += effectiveWidth + gap;
   }
 
   // Shatter particle system (reused when a word exits with particle shatter)
@@ -1139,7 +1149,7 @@ function getGhostRuntime(
 
   const root = new THREE.Group();
   const words: RuntimeWord[] = [];
-  const gap = 0.34;
+  const gap = 0.36;
   let totalWidth = 0;
   for (let i = 0; i < phrase.words.length; i += 1) {
     const w = phrase.words[i];
