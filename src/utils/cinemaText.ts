@@ -101,14 +101,14 @@ export function getCinemaMaterials(): CinemaMaterials {
   if (materials) return materials;
 
   const front = new THREE.MeshPhysicalMaterial({
-    color: 0xfff2d8,
-    roughness: 0.4,
-    metalness: 0.04,
-    clearcoat: 0.28,
+    color: 0xfff4dc,
+    roughness: 0.5,
+    metalness: 0.0,
+    clearcoat: 0.2,
     clearcoatRoughness: 0.3,
-    envMapIntensity: 0.22,
-    emissive: 0x3a2710,
-    emissiveIntensity: 0.28,
+    envMapIntensity: 0.12,
+    emissive: 0x6a4a1e,
+    emissiveIntensity: 0.34,
   });
 
   const side = new THREE.MeshStandardMaterial({

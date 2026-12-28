@@ -846,10 +846,10 @@ function ensureEngine(): CinemaEngine | null {
     // Reflective floor (shown only in some camera presets)
     const floorGeo = new THREE.PlaneGeometry(90, 90);
     const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x05060f,
-      roughness: 0.46,
-      metalness: 0.72,
-      envMapIntensity: 0.22,
+      color: 0x03040c,
+      roughness: 0.4,
+      metalness: 0.88,
+      envMapIntensity: 0.16,
       transparent: true,
       opacity: 0,
     });
@@ -860,7 +860,7 @@ function ensureEngine(): CinemaEngine | null {
     scene.add(floor);
 
     // Lights: cream key, cyan + magenta rim, warm fill
-    const hemi = new THREE.HemisphereLight(0xc8d4ff, 0x0a0812, 0.42);
+    const hemi = new THREE.HemisphereLight(0xfff0e2, 0x16101f, 0.38);
     scene.add(hemi);
     const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.8);
     keyLight.position.set(2.4, 3.2, 4.5);
@@ -1804,7 +1804,7 @@ function updateEnvironment(
     const pulse = 1 + 0.06 * Math.sin(time * 0.35 + neb.phase);
     neb.sprite.scale.set(neb.scale * pulse, neb.scale * pulse, 1);
     neb.material.color.copy(neb.warm ? pal.nebulaB : pal.nebulaA);
-    neb.material.opacity = (0.24 + 0.2 * glow) * (0.7 + 0.5 * strong);
+    neb.material.opacity = clamp01((0.4 + 0.26 * glow) * (0.72 + 0.45 * strong));
   }
 
   // Lights driven by glow strength and energy
@@ -1828,7 +1828,7 @@ function updateEnvironment(
   eng.rimWarm.color.copy(pal.rimB);
 
   eng.floorMat.color.copy(pal.floor);
-  eng.floorMat.envMapIntensity = 0.16 + glow * 0.14;
+  eng.floorMat.envMapIntensity = 0.12 + glow * 0.12;
   if (eng.scene.fog instanceof THREE.FogExp2) {
     eng.scene.fog.color.copy(pal.fog);
     eng.scene.fog.density = 0.018 + 0.01 * (1 - strong);
@@ -2027,7 +2027,7 @@ function renderThreeFrame(
 
   // Reflective floor toggle/fade
   eng.floor.visible = floorOpacity > 0.015;
-  eng.floorMat.opacity = clamp01(floorOpacity) * 0.62;
+  eng.floorMat.opacity = clamp01(floorOpacity) * 0.72;
   eng.floor.position.y = -2.3;
 
   // Post-processing tuning
