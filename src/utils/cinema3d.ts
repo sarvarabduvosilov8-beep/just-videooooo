@@ -778,9 +778,9 @@ function ensureEngine(): CinemaEngine | null {
     // Three parallax star layers (seeded, deterministic)
     const starLayers: StarLayer[] = [];
     const layerConfigs = [
-      {count: 940, size: 0.2, opacity: 0.88, spread: 26, zNear: -86, zFar: -22, speed: 0.004},
-      {count: 540, size: 0.28, opacity: 0.94, spread: 18, zNear: -42, zFar: -8, speed: 0.009},
-      {count: 230, size: 0.42, opacity: 1, spread: 12, zNear: -11, zFar: 5, speed: 0.016},
+      {count: 940, size: 0.26, opacity: 0.95, spread: 24, zNear: -86, zFar: -22, speed: 0.004},
+      {count: 540, size: 0.36, opacity: 1, spread: 17, zNear: -42, zFar: -8, speed: 0.009},
+      {count: 230, size: 0.52, opacity: 1, spread: 11, zNear: -11, zFar: 5, speed: 0.016},
     ];
     layerConfigs.forEach((cfg, layerIdx) => {
       const rand = mulberry32(1337 + layerIdx * 977);
@@ -891,10 +891,10 @@ function ensureEngine(): CinemaEngine | null {
     // Reflective floor (shown only in some camera presets)
     const floorGeo = new THREE.PlaneGeometry(90, 90);
     const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x03040c,
-      roughness: 0.4,
-      metalness: 0.88,
-      envMapIntensity: 0.16,
+      color: 0x010206,
+      roughness: 0.62,
+      metalness: 0.4,
+      envMapIntensity: 0.08,
       transparent: true,
       opacity: 0,
     });
@@ -1850,7 +1850,7 @@ function updateEnvironment(
     const pulse = 1 + 0.06 * Math.sin(time * 0.35 + neb.phase);
     neb.sprite.scale.set(neb.scale * pulse, neb.scale * pulse, 1);
     neb.material.color.copy(neb.warm ? pal.nebulaB : pal.nebulaA);
-    neb.material.opacity = clamp01((0.4 + 0.26 * glow) * (0.72 + 0.45 * strong));
+    neb.material.opacity = clamp01((0.72 + 0.2 * glow) * (0.8 + 0.3 * strong));
   }
 
   // Lights driven by glow strength and energy
@@ -1874,7 +1874,7 @@ function updateEnvironment(
   eng.rimWarm.color.copy(pal.rimB);
 
   eng.floorMat.color.copy(pal.floor);
-  eng.floorMat.envMapIntensity = 0.12 + glow * 0.12;
+  eng.floorMat.envMapIntensity = 0.06 + glow * 0.06;
   if (eng.scene.fog instanceof THREE.FogExp2) {
     eng.scene.fog.color.copy(pal.fog);
     eng.scene.fog.density = 0.018 + 0.01 * (1 - strong);
@@ -2071,8 +2071,8 @@ function renderThreeFrame(
 
   // Reflective floor toggle/fade
   eng.floor.visible = floorOpacity > 0.015;
-  eng.floorMat.opacity = clamp01(floorOpacity) * 0.72;
-  eng.floor.position.y = -2.3;
+  eng.floorMat.opacity = clamp01(floorOpacity) * 0.55;
+  eng.floor.position.y = -2.6;
 
   // Post-processing tuning
   if (eng.bloom) {

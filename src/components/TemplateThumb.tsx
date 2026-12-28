@@ -50,13 +50,13 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
         id: makeId('thumb'),
         kind: lineKind as 'comment' | 'code' | 'plain',
         start: isCinema ? 0.25 : 0.2,
-        end: isCinema ? 1.8 : isCosmic ? 4.6 : 3.4,
+        end: isCinema ? 2.6 : isCosmic ? 4.6 : 3.4,
         rawText: rawLine,
         tokens: words.map((word, idx) => ({
           id: makeId('ttok'),
           text: word,
           start: isCinema ? (idx === 0 ? 0.25 : 0.35) : (isCosmic ? 0.25 : 0.3) + idx * tokenStep,
-          end: isCinema ? (idx === 0 ? 0.9 : 1.6) : (isCosmic ? 0.6 : 0.55) + idx * tokenStep,
+          end: isCinema ? (idx === 0 ? 0.9 : 2.4) : (isCosmic ? 0.6 : 0.55) + idx * tokenStep,
           role: 'normal' as const,
         })),
       },
@@ -80,7 +80,7 @@ export function TemplateThumb({theme, mode = 'slow'}: TemplateThumbProps) {
 
     const duration = isCinema ? 4 : mode === 'fast' ? 33 : 45;
     const fixedTime = isCinema
-      ? 1.05
+      ? 1.15
       : theme === 'cosmic-3d'
         ? 0.68
         : theme === 'kod-sher'
