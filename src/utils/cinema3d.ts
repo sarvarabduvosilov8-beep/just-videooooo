@@ -649,8 +649,8 @@ function makeNebulaTexture(seed: number): THREE.Texture {
       const cy = size * (0.3 + rand() * 0.4);
       const r = size * (0.18 + rand() * 0.24);
       const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-      g.addColorStop(0, `rgba(255,255,255,${(0.16 + rand() * 0.12).toFixed(3)})`);
-      g.addColorStop(0.5, `rgba(255,255,255,${(0.05 + rand() * 0.05).toFixed(3)})`);
+      g.addColorStop(0, `rgba(255,255,255,${(0.42 + rand() * 0.24).toFixed(3)})`);
+      g.addColorStop(0.5, `rgba(255,255,255,${(0.16 + rand() * 0.12).toFixed(3)})`);
       g.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = g;
       ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
@@ -725,9 +725,9 @@ function ensureEngine(): CinemaEngine | null {
     // Three parallax star layers (seeded, deterministic)
     const starLayers: StarLayer[] = [];
     const layerConfigs = [
-      {count: 820, size: 0.16, opacity: 0.78, spread: 46, zNear: -95, zFar: -32, speed: 0.004},
-      {count: 460, size: 0.23, opacity: 0.85, spread: 34, zNear: -48, zFar: -10, speed: 0.009},
-      {count: 190, size: 0.34, opacity: 0.95, spread: 24, zNear: -14, zFar: 7, speed: 0.016},
+      {count: 940, size: 0.2, opacity: 0.88, spread: 26, zNear: -86, zFar: -22, speed: 0.004},
+      {count: 540, size: 0.28, opacity: 0.94, spread: 18, zNear: -42, zFar: -8, speed: 0.009},
+      {count: 230, size: 0.42, opacity: 1, spread: 12, zNear: -11, zFar: 5, speed: 0.016},
     ];
     layerConfigs.forEach((cfg, layerIdx) => {
       const rand = mulberry32(1337 + layerIdx * 977);
@@ -735,13 +735,13 @@ function ensureEngine(): CinemaEngine | null {
       const colors = new Float32Array(cfg.count * 3);
       for (let i = 0; i < cfg.count; i += 1) {
         positions[i * 3] = (rand() - 0.5) * cfg.spread * 2;
-        positions[i * 3 + 1] = (rand() - 0.5) * cfg.spread * 2.2;
+        positions[i * 3 + 1] = (rand() - 0.5) * cfg.spread * 2.4;
         positions[i * 3 + 2] = lerp(cfg.zFar, cfg.zNear, rand());
         const tint = rand();
         const color = new THREE.Color().setHSL(
-          tint < 0.55 ? 0.58 : tint < 0.82 ? 0.74 : 0.12,
-          0.55,
-          0.72 + rand() * 0.25
+          tint < 0.55 ? 0.58 : tint < 0.82 ? 0.76 : 0.12,
+          0.62,
+          0.8 + rand() * 0.2
         );
         colors[i * 3] = color.r;
         colors[i * 3 + 1] = color.g;
@@ -810,10 +810,10 @@ function ensureEngine(): CinemaEngine | null {
       });
       material.fog = false;
       const sprite = new THREE.Sprite(material);
-      const scale = 18 + nebRand() * 22;
-      const baseX = (nebRand() - 0.5) * 26;
-      const baseY = (nebRand() - 0.5) * 30;
-      const baseZ = -24 - nebRand() * 34;
+      const scale = 22 + nebRand() * 24;
+      const baseX = (nebRand() - 0.5) * 34;
+      const baseY = (nebRand() - 0.5) * 38;
+      const baseZ = -20 - nebRand() * 36;
       sprite.position.set(baseX, baseY, baseZ);
       sprite.scale.set(scale, scale, 1);
       sprite.renderOrder = 1;
@@ -834,9 +834,9 @@ function ensureEngine(): CinemaEngine | null {
     const floorGeo = new THREE.PlaneGeometry(90, 90);
     const floorMat = new THREE.MeshStandardMaterial({
       color: 0x05060f,
-      roughness: 0.24,
-      metalness: 0.92,
-      envMapIntensity: 1.0,
+      roughness: 0.46,
+      metalness: 0.72,
+      envMapIntensity: 0.22,
       transparent: true,
       opacity: 0,
     });
@@ -1666,11 +1666,24 @@ function fitPhraseToSafeZone(eng: CinemaEngine, rt: PhraseRuntime, aspect: numbe
   let box = projectRuntimeBox(rt, cam);
   const w = box.maxX - box.minX;
   const h = box.maxY - box.minY;
-  if (w > safeW || h > safeH) {
-    let factor = Math.min(safeW / Math.max(1e-4, w), safeH / Math.max(1e-4, h)) * 0.96;
-    factor = clamp(factor, 0.06, 1);
-    if (factor < 0.998) {
-      root.scale.multiplyScalar(factor);
+
+  // Auto-scale: fill the safe zone — short words become big and cinematic,
+  // long phrases shrink automatically so every letter stays inside the frame.
+  let factor = Math.min((safeW * 0.92) / Math.max(1e-4, w), (safeH * 0.58) / Math.max(1e-4, h));
+  factor = clamp(factor, 0.18, 2.6);
+  if (Math.abs(factor - 1) > 0.012) {
+    root.scale.multiplyScalar(factor);
+    root.updateMatrixWorld(true);
+    box = projectRuntimeBox(rt, cam);
+  }
+
+  // Safety pass: never exceed the safe rect after perspective changes
+  const w2 = box.maxX - box.minX;
+  const h2 = box.maxY - box.minY;
+  if (w2 > safeW || h2 > safeH) {
+    const shrink = Math.min(safeW / Math.max(1e-4, w2), safeH / Math.max(1e-4, h2)) * 0.98;
+    if (shrink < 0.998) {
+      root.scale.multiplyScalar(clamp(shrink, 0.1, 1));
       root.updateMatrixWorld(true);
       box = projectRuntimeBox(rt, cam);
     }
@@ -1776,7 +1789,7 @@ function updateEnvironment(
     const pulse = 1 + 0.06 * Math.sin(time * 0.35 + neb.phase);
     neb.sprite.scale.set(neb.scale * pulse, neb.scale * pulse, 1);
     neb.material.color.copy(neb.warm ? pal.nebulaB : pal.nebulaA);
-    neb.material.opacity = (0.1 + 0.1 * glow) * (0.7 + 0.5 * strong);
+    neb.material.opacity = (0.24 + 0.2 * glow) * (0.7 + 0.5 * strong);
   }
 
   // Lights driven by glow strength and energy
@@ -1800,7 +1813,7 @@ function updateEnvironment(
   eng.rimWarm.color.copy(pal.rimB);
 
   eng.floorMat.color.copy(pal.floor);
-  eng.floorMat.envMapIntensity = 0.8 + glow * 0.5;
+  eng.floorMat.envMapIntensity = 0.16 + glow * 0.14;
   if (eng.scene.fog instanceof THREE.FogExp2) {
     eng.scene.fog.color.copy(pal.fog);
     eng.scene.fog.density = 0.018 + 0.01 * (1 - strong);
@@ -1999,7 +2012,7 @@ function renderThreeFrame(
 
   // Reflective floor toggle/fade
   eng.floor.visible = floorOpacity > 0.015;
-  eng.floorMat.opacity = clamp01(floorOpacity) * 0.92;
+  eng.floorMat.opacity = clamp01(floorOpacity) * 0.62;
   eng.floor.position.y = -2.3;
 
   // Post-processing tuning

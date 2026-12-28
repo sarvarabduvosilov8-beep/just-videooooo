@@ -64,6 +64,7 @@ export function CanvasStage({
   useEffect(() => {
     let rafId = 0;
     let lastPerf = performance.now();
+    let lastCinemaDraw = 0;
 
     const draw = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastPerf) / 1000));
@@ -72,6 +73,15 @@ export function CanvasStage({
       const canvas = canvasRef.current;
       if (canvas) {
         const activeProj = projectRef.current;
+        // 3D Cinema uses WebGL: throttle the live preview so phones stay responsive
+        if (activeProj.settings.theme === 'cinema-3d') {
+          const minInterval = isPlayingRef.current ? 34 : 240;
+          if (now - lastCinemaDraw < minInterval) {
+            rafId = requestAnimationFrame(draw);
+            return;
+          }
+          lastCinemaDraw = now;
+        }
         // Preview renders at 720p for buttery-smooth animation on phones; export uses full quality
         const dims = getCanvasDimensions(activeProj.settings.aspectRatio, '720p');
         if (canvas.width !== dims.width || canvas.height !== dims.height) {
